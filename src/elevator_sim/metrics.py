@@ -1,0 +1,70 @@
+"""Performance metrics of a simulation run."""
+
+from __future__ import annotations
+
+import statistics
+from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING, Sequence
+
+from .model import Passenger, PassengerState
+
+if TYPE_CHECKING:
+    from .elevator import Elevator
+
+
+@dataclass(frozen=True)
+class Stat:
+    mean: float
+    median: float
+    p95: float
+    max: float
+
+    @classmethod
+    def of(cls, xs: Sequence[float]) -> "Stat":
+        if not xs:
+            return cls(0.0, 0.0, 0.0, 0.0)
+        s = sorted(xs)
+        p95 = s[min(len(s) - 1, int(round(0.95 * (len(s) - 1))))]
+        return cls(statistics.fmean(s), statistics.median(s), p95, s[-1])
+
+
+@dataclass(frozen=True)
+class Metrics:
+    requests: int
+    delivered: int
+    wait: Stat
+    ride: Stat
+    journey: Stat
+    total_journey_s: float          # the objective: sum of (arrival - request)
+    prediction_mae_s: float         # |predicted journey - actual journey|
+    stops_per_car: tuple[int, ...]
+    distance_per_car_m: tuple[float, ...]
+    end_time_s: float
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    def summary(self) -> str:
+        return (f"delivered {self.delivered}/{self.requests} | wait avg {self.wait.mean:.1f}s "
+                f"p95 {self.wait.p95:.1f}s max {self.wait.max:.1f}s | journey avg "
+                f"{self.journey.mean:.1f}s p95 {self.journey.p95:.1f}s | total "
+                f"{self.total_journey_s:.0f}s | stops {sum(self.stops_per_car)}")
+
+
+def compute_metrics(passengers: Sequence[Passenger], elevators: Sequence["Elevator"],
+                    end_time: float) -> Metrics:
+    done = [p for p in passengers if p.state == PassengerState.DELIVERED]
+    waits = [p.wait_time for p in done]
+    rides = [p.ride_time for p in done]
+    journeys = [p.journey_time for p in done]
+    errs = [abs(p.predicted_journey - p.journey_time) for p in done
+            if p.predicted_journey is not None]
+    return Metrics(
+        requests=len(passengers), delivered=len(done),
+        wait=Stat.of(waits), ride=Stat.of(rides), journey=Stat.of(journeys),
+        total_journey_s=sum(journeys),
+        prediction_mae_s=statistics.fmean(errs) if errs else 0.0,
+        stops_per_car=tuple(e.stops_made for e in elevators),
+        distance_per_car_m=tuple(round(e.odometer_m, 3) for e in elevators),
+        end_time_s=end_time,
+    )

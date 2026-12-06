@@ -7,3 +7,9 @@ venv/
 *.egg-info/
 .pytest_cache/
 .DS_Store
+.coverage
+htmlcov/
+build/
+output/*
+!output/.gitkeep
+firmware/esp32_dispatcher/secrets.h

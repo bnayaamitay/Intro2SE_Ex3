@@ -1,0 +1,110 @@
+"""Traffic-pattern learning and idle-car parking ("AI and traffic algorithms" feature).
+
+``TrafficAnalyzer`` keeps a sliding window of recent requests and estimates the
+call-arrival intensity per origin floor and the dominant traffic pattern
+(up-peak / down-peak / inter-floor).  ``ParkingPolicy`` uses that demand map to
+send idle cars to the floors where the next calls are most likely (a greedy
+weighted k-median), which shortens the waiting time of future passengers.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+
+from ..config import SimulationConfig
+from ..model import BuildingView
+
+
+@dataclass(frozen=True)
+class TrafficSnapshot:
+    rate_per_min: float
+    up_share: float       # lobby -> upper floors
+    down_share: float     # upper floors -> lobby
+    inter_share: float
+
+    @property
+    def pattern(self) -> str:
+        if self.rate_per_min == 0:
+            return "idle"
+        if self.up_share >= 0.6:
+            return "up-peak"
+        if self.down_share >= 0.6:
+            return "down-peak"
+        if self.inter_share >= 0.6:
+            return "inter-floor"
+        return "mixed"
+
+
+class TrafficAnalyzer:
+    def __init__(self, num_floors: int, lobby: int, window_s: float = 600.0,
+                 lobby_prior: float = 1.0):
+        self.num_floors = num_floors
+        self.lobby = lobby
+        self.window_s = window_s
+        self.lobby_prior = lobby_prior
+        self._events: deque[tuple[float, int, int]] = deque()
+
+    @classmethod
+    def from_config(cls, cfg: SimulationConfig) -> "TrafficAnalyzer":
+        p = cfg.dispatcher.parking
+        return cls(cfg.num_floors, cfg.building.lobby_floor, p.demand_window_s, p.lobby_prior_weight)
+
+    def record(self, time: float, src: int, dst: int) -> None:
+        self._events.append((time, src, dst))
+        self._expire(time)
+
+    def _expire(self, now: float) -> None:
+        while self._events and self._events[0][0] < now - self.window_s:
+            self._events.popleft()
+
+    def demand(self, now: float) -> list[float]:
+        """Relative call intensity per origin floor (with a lobby prior and a uniform floor)."""
+        self._expire(now)
+        w = [0.01] * self.num_floors
+        w[self.lobby] += self.lobby_prior
+        for _, src, _ in self._events:
+            w[src] += 1.0
+        return w
+
+    def snapshot(self, now: float) -> TrafficSnapshot:
+        self._expire(now)
+        n = len(self._events)
+        if n == 0:
+            return TrafficSnapshot(0.0, 0.0, 0.0, 0.0)
+        up = sum(1 for _, s, _ in self._events if s == self.lobby)
+        down = sum(1 for _, s, d in self._events if d == self.lobby and s != self.lobby)
+        span = min(self.window_s, max(now, 1e-9))
+        return TrafficSnapshot(60.0 * n / span, up / n, down / n, (n - up - down) / n)
+
+
+class ParkingPolicy:
+    """Choose where an idle car should wait, given the demand map and the other cars."""
+
+    def __init__(self, analyzer: TrafficAnalyzer):
+        self.analyzer = analyzer
+
+    def choose(self, car_id: int, view: BuildingView, park_targets: dict[int, int]) -> int | None:
+        car = next(c for c in view.cars if c.car_id == car_id)
+        weights = self.analyzer.demand(view.now)
+        others: list[int] = []
+        for c in view.cars:
+            if c.car_id == car_id:
+                continue
+            if c.plan:
+                others.append(c.plan[-1].floor)       # where the busy car will end up
+            else:
+                others.append(park_targets.get(c.car_id, c.floor))
+        n = len(weights)
+
+        def score(f: int) -> float:
+            total = 0.0
+            for g, w in enumerate(weights):
+                d = abs(g - f)
+                for o in others:
+                    d = min(d, abs(g - o))
+                total += w * d
+            return total
+
+        best = min(range(n), key=lambda f: (round(score(f), 9), abs(f - car.floor)))
+        return None if best == car.floor else best
