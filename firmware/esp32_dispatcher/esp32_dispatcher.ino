@@ -1,0 +1,123 @@
+// ESP32 Smart Elevator Dispatcher
+// ---------------------------------
+// Runs the Marginal-Cost Insertion allocation (src/planner.cpp) and serves the PC
+// simulator over WiFi (TCP, line protocol - see docs/06_protocol.md).
+// The same protocol is also available on the USB serial port (115200 baud).
+//
+// WiFi: by default the board starts its own access point
+//   SSID "SmartElevator-ESP32", password "elevator123", IP 192.168.4.1, port 5005.
+// To join an existing network instead, copy secrets.example.h to secrets.h and
+// fill in WIFI_SSID / WIFI_PASSWORD (secrets.h is git-ignored).
+//
+// Board: any ESP32 dev module (Arduino-ESP32 core 2.x/3.x).
+
+#include <WiFi.h>
+
+#include "src/protocol.h"
+
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+
+#ifndef TCP_PORT
+#define TCP_PORT 5005
+#endif
+#ifndef AP_SSID
+#define AP_SSID "SmartElevator-ESP32"
+#define AP_PASSWORD "elevator123"
+#endif
+#ifndef LED_PIN
+#define LED_PIN 2
+#endif
+
+static const size_t LINE_MAX = 32768;
+static char lineBuf[LINE_MAX];
+static size_t lineLen = 0;
+static char serialBuf[LINE_MAX];
+static size_t serialLen = 0;
+static char reply[512];
+
+static sed::ProtocolHandler handler;  // ~45 KB of static state (no heap)
+WiFiServer server(TCP_PORT);
+WiFiClient client;
+
+static uint32_t micros_now() { return (uint32_t)micros(); }
+
+static void startWifi() {
+#ifdef WIFI_SSID
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  Serial.printf("[wifi] connecting to %s", WIFI_SSID);
+  for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) {
+    delay(250);
+    Serial.print('.');
+  }
+  Serial.println();
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.printf("[wifi] station IP %s port %d\n", WiFi.localIP().toString().c_str(), TCP_PORT);
+    return;
+  }
+  Serial.println("[wifi] station failed, falling back to access point");
+#endif
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(AP_SSID, AP_PASSWORD);
+  Serial.printf("[wifi] AP \"%s\" IP %s port %d\n", AP_SSID, WiFi.softAPIP().toString().c_str(),
+                TCP_PORT);
+}
+
+static void handleLine(char* line, Print& out) {
+  digitalWrite(LED_PIN, HIGH);
+  handler.handle(line, reply, sizeof reply, micros_now);
+  out.print(reply);
+  out.print('\n');
+  digitalWrite(LED_PIN, LOW);
+}
+
+// Accumulate bytes from a stream into `buf`; dispatch on '\n'.
+static void pump(Stream& in, Print& out, char* buf, size_t& len) {
+  while (in.available()) {
+    char c = (char)in.read();
+    if (c == '\n') {
+      buf[len] = 0;
+      if (len > 0) handleLine(buf, out);
+      len = 0;
+    } else if (len + 1 < LINE_MAX) {
+      buf[len++] = c;
+    } else {  // overflow: drop the line
+      len = 0;
+      out.print("ERR - line too long\n");
+    }
+  }
+}
+
+void setup() {
+  pinMode(LED_PIN, OUTPUT);
+  Serial.begin(115200);
+  delay(200);
+  Serial.println("\n[boot] Smart Elevator Dispatcher (MCI) ready");
+  startWifi();
+  server.begin();
+  server.setNoDelay(true);
+}
+
+void loop() {
+  if (!client || !client.connected()) {
+    WiFiClient incoming = server.available();
+    if (incoming) {
+      client = incoming;
+      client.setNoDelay(true);
+      lineLen = 0;
+      Serial.printf("[tcp] client %s connected\n", client.remoteIP().toString().c_str());
+    }
+  }
+  if (client && client.connected()) pump(client, client, lineBuf, lineLen);
+  pump(Serial, Serial, serialBuf, serialLen);
+
+  static uint32_t lastReport = 0;
+  if (millis() - lastReport > 10000) {
+    lastReport = millis();
+    Serial.printf("[stats] requests=%lu heap=%u\n", (unsigned long)handler.requests(),
+                  (unsigned)ESP.getFreeHeap());
+  }
+  delay(1);
+}
