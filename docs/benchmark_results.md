@@ -1,6 +1,6 @@
 # Benchmark results
 
-Building: 20 floors, 4 cars x 13 persons, 2.5 m/s, 1.0 m/s^2. Each cell is the mean over 5 seeds of 3600 s of traffic; all algorithms see the same request lists.
+Building 'Ariel Tower': 20 floors, 4 cars (e.g. E1: 13 persons, 0.7 floors/s, 0.3 floors/s^2, boarding N(1.0, 0.3) s). Each cell is the mean over 5 seeds of 3600 s of traffic; all algorithms see the same request lists and the same random boarding times. Allocation goes through the class contract (Request -> Response, ElevatorState reports).
 
 Times in seconds. *Journey* = call -> arrival at destination (the objective).
 
@@ -8,58 +8,58 @@ Times in seconds. *Journey* = call -> arrival at destination (the objective).
 
 | Algorithm | Wait avg | Wait p95 | Wait max | Journey avg | Journey p95 | Stops | CPU ms/req |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| MCI + parking (ours) | 9.1 | 23.3 | 39.8 | **33.9** | 60.9 | 459 | 0.19 |
-| MCI, no parking | 11.9 | 28.3 | 49.9 | 38.3 | 72.3 | 441 | 0.13 |
-| Greedy (selfish ETA) | 24.5 | 100.6 | 711.6 | 96.4 | 373.7 | 461 | 0.44 |
-| Nearest car | 14.2 | 48.9 | 372.5 | 78.5 | 243.5 | 432 | 0.22 |
-| Round robin | 19.1 | 45.5 | 75.3 | 43.7 | 81.8 | 513 | 0.07 |
+| MCI + parking (ours) | 12.0 | 28.1 | 49.5 | **36.9** | 68.2 | 452 | 0.36 |
+| MCI, no parking | 11.8 | 29.1 | 47.7 | 37.3 | 68.8 | 445 | 0.27 |
+| Greedy (selfish ETA) | 17.1 | 66.7 | 94.4 | 50.8 | 130.3 | 436 | 0.39 |
+| Nearest car | 16.8 | 64.1 | 94.3 | 50.7 | 128.0 | 434 | 0.42 |
+| Round robin | 18.6 | 42.9 | 74.7 | 42.0 | 78.9 | 518 | 0.21 |
 
 ## up_peak (~481 requests/run)
 
 | Algorithm | Wait avg | Wait p95 | Wait max | Journey avg | Journey p95 | Stops | CPU ms/req |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| MCI + parking (ours) | 10.7 | 28.7 | 58.0 | **41.8** | 72.6 | 644 | 0.21 |
-| MCI, no parking | 14.5 | 32.3 | 55.6 | 49.0 | 83.8 | 595 | 0.20 |
-| Greedy (selfish ETA) | 78.0 | 494.2 | 1571.3 | 308.0 | 1346.3 | 705 | 6.45 |
-| Nearest car | 73.9 | 421.6 | 1407.1 | 260.7 | 1151.5 | 621 | 3.27 |
-| Round robin | 26.9 | 65.5 | 99.7 | 60.2 | 116.3 | 738 | 0.10 |
+| MCI + parking (ours) | 12.0 | 30.2 | 60.6 | **43.8** | 76.1 | 634 | 0.42 |
+| MCI, no parking | 13.9 | 30.9 | 52.6 | 47.8 | 81.8 | 594 | 0.42 |
+| Greedy (selfish ETA) | 24.0 | 90.7 | 205.9 | 88.9 | 232.0 | 579 | 1.25 |
+| Nearest car | 22.1 | 84.7 | 135.1 | 83.1 | 202.8 | 571 | 1.09 |
+| Round robin | 24.9 | 61.3 | 94.5 | 56.5 | 106.8 | 756 | 0.30 |
 
 ## down_peak (~481 requests/run)
 
 | Algorithm | Wait avg | Wait p95 | Wait max | Journey avg | Journey p95 | Stops | CPU ms/req |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| MCI + parking (ours) | 14.6 | 36.7 | 62.2 | **42.5** | 76.8 | 690 | 0.18 |
-| MCI, no parking | 16.9 | 41.1 | 66.0 | 45.7 | 84.6 | 667 | 0.17 |
-| Greedy (selfish ETA) | 242.1 | 1700.0 | 4268.9 | 481.4 | 2637.0 | 757 | 11.21 |
-| Nearest car | 108.0 | 631.7 | 2340.5 | 313.7 | 1540.9 | 669 | 1.91 |
-| Round robin | 29.1 | 67.5 | 92.7 | 60.1 | 110.7 | 716 | 0.09 |
+| MCI + parking (ours) | 15.5 | 39.6 | 68.7 | **42.8** | 79.7 | 690 | 0.37 |
+| MCI, no parking | 16.4 | 40.4 | 75.2 | 44.5 | 84.0 | 675 | 0.32 |
+| Greedy (selfish ETA) | 28.0 | 83.4 | 144.4 | 64.1 | 141.6 | 633 | 0.47 |
+| Nearest car | 28.4 | 86.3 | 123.3 | 65.6 | 145.6 | 626 | 0.44 |
+| Round robin | 27.4 | 62.9 | 88.0 | 56.4 | 104.3 | 725 | 0.28 |
 
 ## lunch (~363 requests/run)
 
 | Algorithm | Wait avg | Wait p95 | Wait max | Journey avg | Journey p95 | Stops | CPU ms/req |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| MCI + parking (ours) | 9.5 | 24.8 | 49.2 | **35.0** | 61.0 | 542 | 0.18 |
-| MCI, no parking | 10.1 | 26.9 | 44.7 | 35.9 | 63.0 | 542 | 0.13 |
-| Greedy (selfish ETA) | 24.6 | 103.5 | 1034.9 | 99.6 | 425.2 | 579 | 0.56 |
-| Nearest car | 12.5 | 41.3 | 272.7 | 71.6 | 237.2 | 549 | 0.22 |
-| Round robin | 20.7 | 51.2 | 74.7 | 46.5 | 87.5 | 611 | 0.08 |
+| MCI + parking (ours) | 10.8 | 26.5 | 50.5 | 35.7 | 60.5 | 547 | 0.34 |
+| MCI, no parking | 9.7 | 25.1 | 47.5 | **34.7** | 62.0 | 555 | 0.27 |
+| Greedy (selfish ETA) | 12.9 | 50.4 | 86.7 | 41.5 | 87.5 | 562 | 0.30 |
+| Nearest car | 12.3 | 48.0 | 89.6 | 41.1 | 87.8 | 557 | 0.33 |
+| Round robin | 19.5 | 48.4 | 71.6 | 44.3 | 83.2 | 619 | 0.21 |
 
 ## interfloor (~240 requests/run)
 
 | Algorithm | Wait avg | Wait p95 | Wait max | Journey avg | Journey p95 | Stops | CPU ms/req |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| MCI + parking (ours) | 9.6 | 21.4 | 43.6 | **30.1** | 49.8 | 444 | 0.23 |
-| MCI, no parking | 10.9 | 24.9 | 43.6 | 31.6 | 54.8 | 442 | 0.13 |
-| Greedy (selfish ETA) | 21.9 | 83.6 | 483.8 | 62.6 | 206.1 | 450 | 0.26 |
-| Nearest car | 17.7 | 73.0 | 274.4 | 55.6 | 175.1 | 442 | 0.15 |
-| Round robin | 17.7 | 40.4 | 69.2 | 37.7 | 66.6 | 473 | 0.07 |
+| MCI + parking (ours) | 11.4 | 25.6 | 46.3 | 31.1 | 53.2 | 446 | 0.37 |
+| MCI, no parking | 10.7 | 24.0 | 41.4 | **30.5** | 52.3 | 448 | 0.23 |
+| Greedy (selfish ETA) | 15.0 | 50.5 | 85.2 | 39.0 | 87.9 | 443 | 0.30 |
+| Nearest car | 15.1 | 50.8 | 81.4 | 39.5 | 88.7 | 443 | 0.31 |
+| Round robin | 17.1 | 37.9 | 62.5 | 36.1 | 63.3 | 473 | 0.20 |
 
 ## heavy (~713 requests/run)
 
 | Algorithm | Wait avg | Wait p95 | Wait max | Journey avg | Journey p95 | Stops | CPU ms/req |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| MCI + parking (ours) | 19.3 | 50.7 | 77.4 | **50.7** | 89.3 | 849 | 0.27 |
-| MCI, no parking | 19.4 | 52.5 | 76.9 | 50.9 | 91.2 | 848 | 0.27 |
-| Greedy (selfish ETA) | 608.0 | 3206.4 | 4873.2 | 693.1 | 3397.1 | 998 | 274.08 |
-| Nearest car | 584.3 | 3091.7 | 4776.7 | 711.5 | 3587.2 | 984 | 242.43 |
-| Round robin | 45.9 | 93.7 | 123.0 | 86.2 | 157.2 | 899 | 0.21 |
+| MCI + parking (ours) | 17.2 | 45.2 | 77.7 | 47.2 | 84.3 | 875 | 0.49 |
+| MCI, no parking | 17.0 | 44.9 | 77.3 | **46.8** | 83.6 | 873 | 0.47 |
+| Greedy (selfish ETA) | 24.2 | 84.8 | 132.9 | 66.8 | 147.9 | 905 | 0.80 |
+| Nearest car | 23.9 | 85.3 | 131.7 | 65.8 | 143.2 | 897 | 0.77 |
+| Round robin | 41.8 | 86.7 | 120.4 | 77.9 | 139.9 | 926 | 0.50 |

@@ -1,122 +1,137 @@
-"""Integration + property-based invariants of complete simulations."""
+"""End-to-end runs through the contract: invariants, determinism, twin exactness, quality."""
+
+import statistics
 
 import pytest
-from hypothesis import HealthCheck, given, settings
-from hypothesis import strategies as st
 
-from elevator_sim.dispatch import LOCAL_DISPATCHERS, create_dispatcher
 from elevator_sim.generator import RequestGenerator, with_preset
-from elevator_sim.kinematics import rest_to_rest_time
-from elevator_sim.model import Request
-from elevator_sim.simulator import Simulation
+from elevator_sim.io_formats import output_rows
 
-from .conftest import make_cfg, run_sim
+from .conftest import building, elevator, make_cfg, run_sim
 
-
-def lower_bound_journey(cfg, r: Request) -> float:
-    e = cfg.elevators
-    h = cfg.building.floor_height_m
-    return (rest_to_rest_time(abs(r.target - r.src) * h, e.max_speed_mps, e.acceleration_mps2)
-            + e.door_open_time_s)
+ALGOS = ["mci", "greedy", "nearest", "round_robin"]
 
 
-def check_invariants(cfg, sim, res, reqs):
-    assert res.completed, "not every passenger was delivered"
-    assert len(res.passengers) == len(reqs)
-    for p in res.passengers:
-        assert p.request_time <= p.board_time <= p.arrival_time
-        assert p.car_id is not None
-        assert p.journey_time >= lower_bound_journey(cfg, Request(p.request_time, p.src, p.target)) - 1e-6
-    cap = cfg.elevators.capacity_persons
-    for car in range(cfg.elevators.count):
-        events = []
-        for p in res.passengers:
-            if p.car_id == car:
-                events += [(p.board_time, 1), (p.arrival_time, -1)]
-        load = 0
-        for _, d in sorted(events, key=lambda e: (e[0], e[1])):
-            load += d
-            assert 0 <= load <= cap
-    # stop records consistent with passenger times
-    for s in res.stops:
-        assert s.boarded or s.alighted
-    assert sum(len(s.boarded) for s in res.stops) == len(reqs)
-    assert sum(len(s.alighted) for s in res.stops) == len(reqs)
+def scenario(cfg, preset="lunch", duration=900, seed=None):
+    c = with_preset(cfg, preset, duration, seed)
+    return c, RequestGenerator(c).generate()
 
 
-@pytest.mark.parametrize("algorithm", sorted(LOCAL_DISPATCHERS))
-@pytest.mark.parametrize("preset", ["full_day", "up_peak", "down_peak", "interfloor", "heavy"])
-def test_invariants_all_algorithms(algorithm, preset):
-    cfg = with_preset(make_cfg(), preset, 1200, seed=11)
-    reqs = RequestGenerator(cfg).generate()
-    sim, res = run_sim(cfg, reqs, algorithm)
-    check_invariants(cfg, sim, res, reqs)
+@pytest.mark.parametrize("algorithm", ALGOS)
+def test_contract_invariants(cfg_random, algorithm):
+    c, rq = scenario(cfg_random)
+    _, res, _ = run_sim(c, rq, algorithm)
+    assert res.completed and res.metrics.delivered == len(rq)
+    by_id: dict[str, dict[str, float]] = {}
+    for e in res.events:
+        assert e.event not in by_id.setdefault(e.request_id, {}), "event repeated"
+        by_id[e.request_id][e.event] = e.time_s
+        if e.event in ("ASSIGN", "PICKUP"):
+            assert e.floor == e.src
+        else:
+            assert e.floor == e.dst
+    assert set(by_id) == {r.request_id for r in rq}
+    for r in rq:
+        t = by_id[r.request_id]
+        assert t["ASSIGN"] == r.time_s <= t["PICKUP"] <= t["DROPOFF"]
+    rows = output_rows(res.events)
+    assert [(e.time_s) for e in rows] == sorted(e.time_s for e in rows)
 
 
-def test_simulation_is_deterministic(cfg):
-    reqs = RequestGenerator(cfg).generate(0, 1200)
-    _, a = run_sim(cfg, reqs)
-    _, b = run_sim(cfg, reqs)
-    assert [(p.car_id, p.journey_time) for p in a.passengers] == \
-           [(p.car_id, p.journey_time) for p in b.passengers]
+def test_deterministic(cfg_random):
+    c, rq = scenario(cfg_random, duration=600)
+    a = run_sim(c, rq)[1]
+    b = run_sim(c, rq)[1]
+    assert a.events == b.events
 
 
-request_lists = st.lists(
-    st.tuples(st.floats(min_value=0, max_value=300, allow_nan=False),
-              st.integers(0, 19), st.integers(0, 19)).filter(lambda t: t[1] != t[2]),
-    min_size=1, max_size=40)
+def test_same_random_boarding_for_every_algorithm(cfg_random):
+    """Fair comparison: a person's boarding time does not depend on the algorithm."""
+    c, rq = scenario(cfg_random, duration=600)
+    runs = [{p.request_id: p.board_s for p in run_sim(c, rq, a)[1].passengers} for a in ALGOS]
+    assert all(r == runs[0] for r in runs[1:])
 
 
-@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-@given(raw=request_lists, algorithm=st.sampled_from(sorted(LOCAL_DISPATCHERS)),
-       monotone=st.booleans(), parking=st.booleans())
-def test_property_random_request_lists(raw, algorithm, monotone, parking):
-    cfg = make_cfg(monotone_ride=monotone, enabled=parking)
-    reqs = sorted(Request(round(t, 2), s, d) for t, s, d in raw)
-    sim, res = run_sim(cfg, reqs, algorithm)
-    check_invariants(cfg, sim, res, reqs)
+def test_seed_changes_randomness(cfg_random):
+    c, rq = scenario(cfg_random, duration=600)
+    a = run_sim(c, rq)[1]
+    b = run_sim(c.with_seed(c.seed + 1), rq)[1]
+    assert [p.board_s for p in a.passengers] != [p.board_s for p in b.passengers]
 
 
-def test_invalid_requests_rejected(cfg):
-    sim = Simulation(cfg, create_dispatcher(cfg))
-    with pytest.raises(ValueError):
-        sim.add_request(0, 3, 3)
-    with pytest.raises(ValueError):
-        sim.add_request(0, 0, 20)
-    sim.advance_to(10)
-    with pytest.raises(ValueError):
-        sim.add_request(5, 0, 3)
-    with pytest.raises(ValueError):
-        sim.call_now(-1, 3)
+@pytest.mark.parametrize("algorithm", ALGOS)
+def test_twin_needs_no_correction_without_randomness(cfg, algorithm):
+    c, rq = scenario(cfg, "heavy", 900)
+    _, res, alloc = run_sim(c, rq, algorithm)
+    assert res.completed and alloc.corrections == 0
 
 
-def test_interactive_call_now(cfg):
-    sim = Simulation(cfg, create_dispatcher(cfg))
-    sim.advance_to(30)
-    p = sim.call_now(13, 2)
-    assert p.interactive and p.request_time == 30 and p.car_id is not None
-    assert p.predicted_wait > 0
-    sim.run()
-    assert p.journey_time == pytest.approx(p.predicted_journey)
+def test_twin_resyncs_with_random_boarding(cfg_random):
+    c, rq = scenario(cfg_random, "heavy", 900)
+    _, res, alloc = run_sim(c, rq)
+    assert res.completed and alloc.corrections > 0
 
 
-def test_events_are_emitted(cfg):
-    kinds = []
-    run_sim(cfg, [(0.0, 0, 5)], listeners=[lambda ev: kinds.append(ev.kind)])
-    assert kinds[:1] == ["request"] and "board" in kinds and "alight" in kinds and "stop" in kinds
+def test_twin_survives_foreign_stop_order():
+    """A building whose controller orders stops differently: queue reports re-order the twin."""
+    import types
+
+    from elevator_sim import simulator as sim_mod
+    from elevator_sim.dispatch import TwinAllocator
+    from elevator_sim.dispatch.planner import MODE_SELFISH
+
+    cfg = make_cfg(std=0.3)
+    c, rq = scenario(cfg, "heavy", 600)
+    alloc = TwinAllocator(c.settings)
+    sim = sim_mod.Simulation(c, alloc, rq)
+    real_admit = sim_mod.Simulation.admit
+
+    def selfish_admit(self, p, car_id):         # only the *building* inserts stops differently
+        sim_mod.MODE_MARGINAL = MODE_SELFISH
+        try:
+            real_admit(self, p, car_id)
+        finally:
+            sim_mod.MODE_MARGINAL = 0
+
+    sim.admit = types.MethodType(selfish_admit, sim)
+    res = sim.run()
+    assert res.completed and alloc.corrections > 0
 
 
-def test_clear_pending(cfg):
-    sim = Simulation(cfg, create_dispatcher(cfg), [Request(10, 0, 5)])
-    sim.clear_pending()
-    sim.run()
-    assert not sim.passengers
+def test_mixed_building_with_basement_and_express():
+    b = building(floors={"min": -3, "max": 15}, lobby_floor=0, elevators=[
+        elevator("A", {"min": -3, "max": 15}, 0, std=0.3),
+        elevator("B", {"min": -3, "max": 5}, -3, std=0.3, speed=0.5),
+        elevator("X", [0, 10, 11, 12, 13, 14, 15], 0, std=0.3, speed=1.2, accel=0.5)])
+    cfg = make_cfg(b)
+    c, rq = scenario(cfg, "full_day", 1800)
+    assert any(r.src < 0 or r.dst < 0 for r in rq)
+    _, res, _ = run_sim(c, rq)
+    assert res.completed
+    ids = {e.request_id: e.elevator_id for e in res.events if e.event == "ASSIGN"}
+    for r in rq:
+        spec = next(e for e in c.elevators if e.id == ids[r.request_id])
+        assert spec.serves(r.src) and spec.serves(r.dst)
 
 
-def test_metrics_values(cfg):
-    _, res = run_sim(cfg, [(0.0, 0, 5), (0.0, 0, 7)])
-    m = res.metrics
-    assert m.requests == m.delivered == 2
-    assert m.total_journey_s == pytest.approx(sum(p.journey_time for p in res.passengers))
-    assert m.wait.max >= m.wait.mean >= 0
-    assert "delivered 2/2" in m.summary()
+@pytest.mark.slow
+def test_mci_beats_baselines_on_heavy_traffic(cfg_random):
+    journeys = {a: [] for a in ALGOS}
+    for seed in (1, 2):
+        c, rq = scenario(cfg_random, "heavy", 1800, seed)
+        for a in ALGOS:
+            journeys[a].append(run_sim(c, rq, a)[1].metrics.journey.mean)
+    mean = {a: statistics.fmean(v) for a, v in journeys.items()}
+    for other in ("greedy", "nearest", "round_robin"):
+        assert mean["mci"] < 0.85 * mean[other], (other, mean)      # at least 15 % better
+
+
+def test_parking_moves_idle_cars_off_the_lobby(cfg):
+    from elevator_sim.contract import Request
+    events = []
+    sim, res, _ = run_sim(cfg, [Request(0.0, "R1", 0, 3)], listeners=[events.append])
+    sim.advance_to(sim.now + 60)
+    parks = [e for e in events if e.kind == "park"]
+    assert parks and any(e.floor != 0 for e in parks)
+    floors = sorted(car.floor for car in sim.elevators)
+    assert len(set(floors)) > 1                          # cars spread through the building

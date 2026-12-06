@@ -6,6 +6,8 @@ import math
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
 
+from .contract import Request  # noqa: F401  (re-exported: one line of requests.csv)
+
 
 class CarPhase(IntEnum):
     """Elevator car state machine phases (numeric values are part of the wire protocol)."""
@@ -23,34 +25,26 @@ class PassengerState(Enum):
     WAITING = "waiting"
     RIDING = "riding"
     DELIVERED = "delivered"
-
-
-@dataclass(frozen=True, order=True)
-class Request:
-    """One line of the time-based request list: ``time, src, target``."""
-    time: float
-    src: int
-    target: int
-
-    def __post_init__(self) -> None:
-        if self.src == self.target:
-            raise ValueError(f"request src == target ({self.src})")
-        if self.time < 0 or not math.isfinite(self.time):
-            raise ValueError(f"invalid request time {self.time}")
-
-    @property
-    def direction(self) -> int:
-        return 1 if self.target > self.src else -1
+    LEFT_BEHIND = "left_behind"   # car arrived full; the person called again (new request)
 
 
 @dataclass
 class Passenger:
-    """A request that entered the system, with its life-cycle timestamps."""
+    """A request that entered the system, with its life-cycle timestamps.
+
+    ``pid`` is the internal index; ``request_id`` the contract id (e.g. ``"R0007"``).
+    ``board_s`` is this person's actual boarding (= alighting) time, drawn once per
+    request so that every algorithm faces exactly the same passengers.
+    """
     pid: int
     request_time: float
     src: int
     target: int
     weight_kg: float = 75.0
+    request_id: str = ""
+    board_s: float = 1.0
+    first_request_time: float | None = None   # original call time if this is a repeat call
+    board_z: float = 0.0                       # standard-normal draw behind board_s
     interactive: bool = False           # created from the GUI kiosk
     car_id: int | None = None
     state: PassengerState = PassengerState.WAITING
@@ -70,6 +64,12 @@ class Passenger:
     @property
     def journey_time(self) -> float | None:
         return None if self.arrival_time is None else self.arrival_time - self.request_time
+
+    @property
+    def person_journey_time(self) -> float | None:
+        """Journey from the person's FIRST call (counts time lost to a full car)."""
+        t0 = self.first_request_time if self.first_request_time is not None else self.request_time
+        return None if self.arrival_time is None else self.arrival_time - t0
 
     @property
     def ride_time(self) -> float | None:

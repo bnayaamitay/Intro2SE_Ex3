@@ -1,9 +1,8 @@
 """Simulated cabin sensors: position, speed, load cell, door obstruction, vibration.
 
-The readings are what a real controller would see (noisy), and are exposed as
-telemetry to the GUI / logs.  Door-obstruction events are the one sensor effect
-that changes the physics: they delay door closing, so the dispatcher's
-predictions become estimates rather than exact values (as in a real building).
+Readings are what a real controller would see (noisy) and feed the GUI telemetry and
+the contract's optional ``persons`` / ``load_kg`` fields.  Door-obstruction events
+change the physics (they delay closing), so predictions become estimates.
 """
 
 from __future__ import annotations
@@ -17,9 +16,9 @@ from .config import SensorConfig
 @dataclass(frozen=True)
 class SensorReading:
     time: float
-    position_m: float
+    position_floors: float
     floor_estimate: int
-    speed_mps: float
+    speed: float               # floors / s
     load_kg: float
     load_ratio: float
     door: str
@@ -29,11 +28,9 @@ class SensorReading:
 
 
 class SensorSuite:
-    def __init__(self, cfg: SensorConfig, rated_load_kg: float, floor_height: float,
-                 vmax: float, rng: random.Random):
+    def __init__(self, cfg: SensorConfig, rated_load_kg: float, vmax: float, rng: random.Random):
         self.cfg = cfg
         self.rated_load_kg = rated_load_kg
-        self.floor_height = floor_height
         self.vmax = vmax
         self.rng = rng
         self.last_obstruction = False
@@ -46,8 +43,8 @@ class SensorSuite:
 
     def read(self, time: float, x: float, v: float, load_kg: float, door: str) -> SensorReading:
         c = self.cfg
-        pos = x + self.rng.gauss(0.0, c.position_noise_m) if c.position_noise_m else x
-        spd = abs(v) + (self.rng.gauss(0.0, c.speed_noise_mps) if c.speed_noise_mps else 0.0)
+        pos = x + (self.rng.gauss(0.0, c.position_noise_floors) if c.position_noise_floors else 0.0)
+        spd = abs(v) + (self.rng.gauss(0.0, c.speed_noise) if c.speed_noise else 0.0)
         vib = 0.02 + 0.2 * abs(v) / self.vmax + abs(self.rng.gauss(0.0, 0.01))
         ratio = load_kg / self.rated_load_kg
         alarms = []
@@ -57,5 +54,5 @@ class SensorSuite:
             alarms.append("VIBRATION")
         if self.last_obstruction and door in ("closing", "opening"):
             alarms.append("DOOR_OBSTRUCTED")
-        return SensorReading(time, pos, int(round(pos / self.floor_height)), max(0.0, spd),
-                             load_kg, ratio, door, self.last_obstruction, vib, tuple(alarms))
+        return SensorReading(time, pos, int(round(pos)), max(0.0, spd), load_kg, ratio, door,
+                             self.last_obstruction, vib, tuple(alarms))

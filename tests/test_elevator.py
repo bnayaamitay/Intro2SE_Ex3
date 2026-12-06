@@ -1,108 +1,123 @@
-"""Car state machine: exact timings for hand-computed scenarios (1 car, no parking)."""
-
-from dataclasses import replace
+"""Car behaviour: contract reports, door cycle, served floors, capacity / left behind."""
 
 import pytest
 
-from elevator_sim.config import SimulationConfig
-from elevator_sim.kinematics import rest_to_rest_time
+from elevator_sim.contract import ElevatorState
+from elevator_sim.dispatch import TwinAllocator
 from elevator_sim.model import CarPhase, PassengerState
+from elevator_sim.simulator import Simulation
 
-from .conftest import make_cfg, run_sim
-
-
-def one_car(capacity=13, floor=0, **kw) -> SimulationConfig:
-    cfg = make_cfg(enabled=False, **kw)
-    e = replace(cfg.elevators, count=1, initial_floors=(floor,), capacity_persons=capacity)
-    return cfg.with_overrides(elevators=e)
+from .conftest import building, elevator, make_cfg, reqs, run_sim
 
 
-def test_single_trip_exact_timing():
-    cfg = one_car()
-    _, res = run_sim(cfg, [(0.0, 0, 5)])
-    p = res.passengers[0]
-    # doors open 2.0 -> board; dwell max(2, 1)=2; close 2.5; travel 17.5 m; open 2.0
-    travel = rest_to_rest_time(17.5, 2.5, 1.0)
-    assert travel == pytest.approx(9.5)
-    assert p.wait_time == pytest.approx(2.0)
-    assert p.journey_time == pytest.approx(2.0 + 2.0 + 2.5 + 9.5 + 2.0)
-    assert p.predicted_journey == pytest.approx(p.journey_time)
+class Spy(TwinAllocator):
+    """Real allocator that also records every contract message it receives."""
+
+    def __init__(self, settings):
+        super().__init__(settings)
+        self.states: list[ElevatorState] = []
+        self.requests = []
+
+    def on_request(self, req):
+        self.requests.append(req)
+        return super().on_request(req)
+
+    def on_state(self, state):
+        self.states.append(state)
+        super().on_state(state)
 
 
-def test_call_from_other_floor_car_travels_first():
-    cfg = one_car(floor=10)
-    _, res = run_sim(cfg, [(0.0, 0, 5)])
-    p = res.passengers[0]
-    assert p.wait_time == pytest.approx(rest_to_rest_time(35.0, 2.5, 1.0) + 2.0)
+def single(**kw):
+    return make_cfg(building(elevators=[elevator("E1", **kw)]), parking=False)
 
 
-def test_dwell_extended_for_late_boarder():
-    cfg = one_car()
-    _, res = run_sim(cfg, [(0.0, 0, 5), (3.0, 0, 5)])
-    p0, p1 = res.passengers
-    assert p1.wait_time == pytest.approx(0.0)          # boards immediately (doors open)
-    assert p0.journey_time == pytest.approx(18.0 + 1.0)  # dwell extended by one boarding time
-    assert p1.arrival_time == p0.arrival_time
+def test_reports_at_arrival_departure_and_idle():
+    cfg = single()
+    spy = Spy(cfg.settings)
+    Simulation(cfg, spy, reqs((0.0, 0, 5))).run()
+    seen = [(s.floor, s.queue) for s in spy.states]
+    assert seen[0] == (0, (0, 5))                # right after the Response
+    assert (0, (5,)) in seen                     # departure from the lobby
+    assert (5, (5,)) in seen                     # arrival at 5
+    assert seen[-1] == (5, ())                   # idle
+    assert all(s.persons is not None and s.load_kg is not None for s in spy.states)
+    times = [s.time_s for s in spy.states]
+    assert times == sorted(times)
 
 
-def test_doors_reopen_when_call_arrives_while_closing():
-    cfg = one_car()
-    # closing runs 4.0 .. 6.5; call at 5.0 -> reopen for 0.4 * t_open = 0.8 s
-    _, res = run_sim(cfg, [(0.0, 0, 5), (5.0, 0, 3)])
-    p1 = res.passengers[1]
-    assert p1.board_time == pytest.approx(5.8)
-    assert p1.predicted_wait == pytest.approx(0.8)
-
-
-def test_capacity_never_exceeded():
-    cfg = one_car(capacity=2)
-    peak = []
-    sim, res = run_sim(cfg, [(0.0, 0, 10)] * 1 + [(0.0, 0, 11), (0.0, 0, 12), (0.0, 0, 13)],
-                       listeners=[lambda ev: None])
-    assert res.completed
-    # reconstruct load from board/alight times
-    events = sorted([(p.board_time, 1) for p in res.passengers] + [(p.arrival_time, -1) for p in res.passengers],
-                    key=lambda e: (e[0], e[1]))
-    load = 0
-    for _, d in events:
-        load += d
-        peak.append(load)
-    assert max(peak) <= 2
-
-
-def test_parking_moves_idle_car_and_is_preempted():
-    cfg = make_cfg(enabled=True)
-    e = replace(cfg.elevators, count=1, initial_floors=(0,))
-    cfg = cfg.with_overrides(elevators=e)
-    # demand comes from floor 15 -> after serving, the car should park near 15
-    sim, res = run_sim(cfg, [(0.0, 15, 0), (1.0, 15, 0), (2.0, 15, 0), (200.0, 0, 1)])
-    assert res.completed
-    parked = [p for p in sim.stops]  # stops do not include parking
-    assert all(s.boarded or s.alighted for s in parked)
-
-
-def test_idle_car_state_after_run():
-    cfg = one_car()
-    sim, res = run_sim(cfg, [(0.0, 0, 5)])
+def test_floor_while_moving_is_last_floor_passed():
+    cfg = single()
+    sim = Simulation(cfg, Spy(cfg.settings), reqs((0.0, 0, 10)))
     car = sim.elevators[0]
-    assert car.phase == CarPhase.IDLE and car.floor == 5 and not car.plan
-    assert car.odometer_m == pytest.approx(17.5)
-    assert car.stops_made == 2
-    assert all(p.state == PassengerState.DELIVERED for p in res.passengers)
+    seen = set()
+    while sim.step():
+        x, v = car.position(sim.now)
+        if car.phase == CarPhase.MOVING:
+            for dt in (0.5, 1.0, 2.0, 4.0):
+                xs, vs = car.position(sim.now + dt)
+                if car.phase == CarPhase.MOVING and vs > 0:
+                    assert car.last_floor(sim.now + dt) == int(xs + 1e-9)
+                    seen.add(car.last_floor(sim.now + dt))
+    assert seen
 
 
-def test_sensors_report_load_and_door():
-    cfg = one_car()
-    sim, _ = run_sim(cfg, [])
-    car = sim.elevators[0]
-    r = car.read_sensors(0.0)
-    assert r.load_kg == 0 and r.door == "closed" and r.floor_estimate == 0 and not r.alarms
+def test_door_cycle_and_dwell_from_boarding_time():
+    cfg = single(door_open=1.5, door_close=3.0, mean=2.0)
+    _, res, _ = run_sim(cfg, reqs((0.0, 0, 1)))
+    from elevator_sim.kinematics import rest_to_rest_time
+    s0, s1 = res.stops[0], res.stops[1]
+    assert (s0.floor, s0.arrival_time, s1.floor) == (0, 0.0, 1)
+    assert s1.arrival_time == pytest.approx(1.5 + 2.0 + 3.0 + rest_to_rest_time(1, 0.7, 0.3))
+    assert res.passengers[0].arrival_time == pytest.approx(s1.arrival_time + 1.5)
 
 
-def test_door_obstruction_delays_journey():
-    base = one_car()
-    obst = base.with_overrides(sensors=replace(base.sensors, door_obstruction_probability=1.0))
-    _, a = run_sim(base, [(0.0, 0, 5)])
-    _, b = run_sim(obst, [(0.0, 0, 5)])
-    assert b.passengers[0].journey_time == pytest.approx(a.passengers[0].journey_time
-                                                         + base.sensors.door_obstruction_delay_s)
+def test_random_boarding_follows_contract_distribution():
+    cfg = make_cfg(building(elevators=[elevator("E1", mean=1.2, std=0.4, minimum=0.5)]))
+    sim = Simulation(cfg, TwinAllocator(cfg.settings), reqs(*[(i * 40.0, 0, 3) for i in range(60)]))
+    res = sim.run()
+    b = [p.board_s for p in res.passengers]
+    assert min(b) >= 0.5 and len(set(b)) > 50
+    assert sum(b) / len(b) == pytest.approx(1.2, abs=0.15)
+
+
+def test_initial_floor_from_contract():
+    cfg = make_cfg(building(elevators=[elevator("E1", initial_floor=7), elevator("E2", initial_floor=13)]),
+                   parking=False)
+    sim = Simulation(cfg, TwinAllocator(cfg.settings))
+    assert [e.floor for e in sim.elevators] == [7, 13]
+    assert sim.elevators[1].state(0.0) == ElevatorState("E2", 0.0, 13, (), 0, 0.0)
+
+
+def test_full_car_leaves_people_who_call_again():
+    """Weight limit below what the planner assumed -> contract section 9 re-request."""
+    found = False
+    for seed in range(30):
+        b = building(elevators=[elevator("E1", weight=150, persons=5)], seed=seed)
+        cfg = make_cfg(b, parking=False)
+        _, res, _ = run_sim(cfg, reqs((0.0, 0, 9), (0.0, 0, 9), (0.1, 0, 8)))
+        left = [p for p in res.passengers if p.state == PassengerState.LEFT_BEHIND]
+        if not left:
+            continue
+        found = True
+        assert res.completed
+        again = {p.request_id for p in res.passengers}
+        for p in left:
+            assert f"{p.request_id}.r" in again
+        retry = [p for p in res.passengers if ".r" in p.request_id]
+        assert all(p.first_request_time in (0.0, 0.1) for p in retry)
+        assert all(p.state in (PassengerState.DELIVERED, PassengerState.LEFT_BEHIND) for p in res.passengers)
+        delivered = {p.request_id.split(".")[0] for p in res.passengers if p.state == PassengerState.DELIVERED}
+        assert delivered == {"R0001", "R0002", "R0003"}           # everybody arrives in the end
+        break
+    assert found, "no seed produced an overweight situation"
+
+
+def test_car_only_stops_at_served_floors():
+    cfg = make_cfg(building(elevators=[elevator("ODD", [0, 1, 3, 5, 7, 9]), elevator("ALL", {"min": 0, "max": 9})],
+                            floors={"min": 0, "max": 9}))
+    from elevator_sim.generator import RequestGenerator, with_preset
+    c = with_preset(cfg, "interfloor", 900)
+    _, res, _ = run_sim(c, RequestGenerator(c).generate())
+    served = {0: {0, 1, 3, 5, 7, 9}, 1: set(range(10))}
+    assert all(s.floor in served[s.car_id] for s in res.stops)
+    assert res.completed

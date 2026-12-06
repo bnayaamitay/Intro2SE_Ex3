@@ -2,75 +2,89 @@
 
 Assignment 3, Introduction to Software Engineering (OOP/OOD), Ariel University.
 
-An end-to-end **destination-dispatch** elevator system:
+An end-to-end **destination-dispatch** elevator system that follows the **class JSON contract**
+([contract/CONTRACT.md](contract/CONTRACT.md)):
 
 * an online allocation algorithm, **Marginal-Cost Insertion (MCI)**, that minimises total journey time (call → arrival)
-* an exact, event-driven **building simulator** with an interactive **GUI and destination kiosk**
-* the same algorithm in portable C++ running on an **ESP32**, which the PC simulator queries over **WiFi**
+* a **digital twin** of the building inside the allocator, kept in sync from the contract's `ElevatorState` reports
+* an exact, event-driven **building simulator** with an animated, realistic **GUI and destination kiosk**
+* the same allocator in portable C++ running on an **ESP32**, which the PC simulator talks to over **WiFi** using the contract messages
 
 ```mermaid
 flowchart LR
-  JSON[simulation.json] --> GEN[request generator] --> SIM[event-driven simulator]
+  B[building.json<br/>contract config] --> SIM[event-driven simulator<br/>= the building]
+  R[requests.csv<br/>contract] --> SIM
   SIM <--> GUI[GUI + destination kiosk]
-  SIM -->|snapshot + call| D{Dispatcher}
-  D --> PY[MCI in Python]
-  D -->|WiFi TCP| ESP[MCI in C++ on ESP32]
-  SIM --> OUT[allocation CSV + metrics]
+  SIM -->|Request / ElevatorState| A{Allocator}
+  A -->|Response| SIM
+  A --> PY[Twin + MCI in Python]
+  A -->|WiFi TCP, JSON lines| ESP[Twin + MCI in C++ on ESP32]
+  SIM --> OUT[output.csv<br/>contract + metrics]
 ```
 
 ## Quick start
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"   # Python ≥ 3.10, no runtime deps
-make native                                                  # build the C++ dispatcher for the PC
-make test                                                    # 159 tests (≈1 min)
+make native                                                  # build the C++ allocator for the PC
+make test                                                    # 105 tests (a few seconds)
 
 .venv/bin/python -m elevator_sim gui                         # interactive simulator
-.venv/bin/python -m elevator_sim generate -o data/requests.csv
-.venv/bin/python -m elevator_sim simulate -r data/requests.csv          # → output/allocation.csv + metrics.json
+.venv/bin/python -m elevator_sim validate                    # check config/building.json against the contract
+.venv/bin/python -m elevator_sim generate                    # → data/requests.csv (contract format)
+.venv/bin/python -m elevator_sim simulate -r data/requests.csv          # → output/output.csv + metrics.json
 .venv/bin/python -m elevator_sim simulate -r data/requests.csv -t subprocess   # decisions by the C++ build
 .venv/bin/python -m elevator_sim simulate -r data/requests.csv -t tcp --host 192.168.4.1   # by the ESP32
+.venv/bin/python -m elevator_sim score output/output.csv     # contract metrics of any team's output
 .venv/bin/python -m elevator_sim benchmark                   # → docs/benchmark_results.md
 ```
 
+Use another team's building with `-b their_building.json` (any command).
+
 ## The GUI
 
-* **Left:** the 20-floor building. Each shaft shows its car with animated doors, its load (`5/13`),
-  its planned stops (coloured ticks) and its parking target (`P`). Waiting passengers appear as dots
-  on their floor, coloured by the car they were told to take.
-* **Right (destination kiosk):** pick the floor you are standing on (for example **13**), then press
-  the floor you want to reach. The display tells you which elevator to go to and predicts your wait
-  and arrival. **My trips** follows each of your calls live: waiting → riding → arrived, with the real
-  wait and journey times next to the prediction.
-* **Below the kiosk:** building statistics, the detected traffic pattern, and live cabin-sensor
-  telemetry (floor, speed, load kg, door state, alarms).
-* **Top bar:** start/pause, speed ×0.5–×40, algorithm, allocator (*Python* / *ESP32 over WiFi* /
-  *ESP32 host build*), background traffic preset, smart parking on/off.
+* **Building (left):** a cut-away of the tower with a day/night sky (the clock starts at 07:00),
+  glass shafts, cars with sliding doors and an ID band, counterweights moving against the cars, hoist
+  cables, rotating sheaves and amber floor indicators in the machine room, and hall lanterns showing the
+  car's next direction. Floors a car does not serve are walled off; basement floors sit below ground.
+  **People** walk from the kiosk to the door of the car they were assigned, wait there, can be seen
+  inside the car when its doors open, and walk away after arriving. Click any floor to stand there.
+* **Kiosk (right):** a destination-control terminal. Choose the floor you are on (for example **13**,
+  with ◀ ▶ or by clicking the building), press the destination on the keypad, and the screen tells you
+  which elevator to take. It then follows your trip live: countdown to the car, riding, arrived, with
+  the real wait and journey time and the prediction error. **My trips** lists every call you made.
+* **Below:** live KPI tiles (average/max wait, average journey, delivered, waiting/riding, traffic
+  rate), the event log and a car status table (position, speed, load, door, next stops).
+* **Top bar:** start/pause (space bar), speed ×0.5–×40, algorithm, allocator (*Python twin* /
+  *ESP32 over WiFi* / *ESP32 host build*), background traffic preset, smart parking, and **Snapshot**
+  (saves the building view as SVG).
 
 ## Repository layout
 
 ```
-config/simulation.json        all simulation parameters (Task 6)
-data/requests.csv             example time-based request list (Task 7)
+contract/                    the class contract: CONTRACT.md, JSON schema, example config
+config/building.json         our building in contract format (seed, floors, elevators)  (Task 6)
+config/settings.json         project settings the contract does not cover (traffic, weights, GUI, ESP32)
+data/requests.csv            example request list in contract format                    (Task 7)
 src/elevator_sim/
-  config.py                   typed + validated JSON
-  model.py                    Request, Passenger, Stop, snapshots, Assignment
-  kinematics.py               exact trapezoidal motion (shared formulas with C++)
-  elevator.py  sensors.py     car state machine, cabin sensors
-  simulator.py  metrics.py    discrete-event engine, KPIs
-  generator.py                Poisson request generator + presets
-  io_formats.py               request/allocation CSV, metrics JSON
-  dispatch/planner.py         ★ the allocation method (evaluate + best insertion)
-  dispatch/algorithms.py      MCI + baselines (greedy, nearest, round robin)
-  dispatch/traffic.py         traffic-pattern learning + idle-car parking
-  dispatch/remote.py          ESP32 / host-build dispatcher (TCP, subprocess)
-  protocol.py                 PC ↔ ESP32 line protocol
-  gui/app.py                  Tk GUI with the destination kiosk
+  contract.py                contract types, parsing and the 8 validation rules
+  config.py                  SimulationConfig = contract + settings
+  model.py                   Passenger, Stop, snapshots, InsertionSpec
+  kinematics.py              exact trapezoidal motion (shared formulas with C++)
+  elevator.py  sensors.py    car state machine (building side), cabin sensors
+  simulator.py  metrics.py   discrete-event building, car controller, KPIs
+  generator.py               Poisson request generator + presets
+  io_formats.py              requests.csv / output.csv / metrics.json
+  dispatch/planner.py        ★ the allocation method (evaluate + best insertion)
+  dispatch/allocator.py      ★ contract allocator: digital twin + MCI + reconcile
+  dispatch/traffic.py        traffic-pattern learning + idle-car parking
+  dispatch/remote.py         allocator on the ESP32 / host build (TCP, subprocess)
+  gui/                       app, building_view, kiosk, sprites, theme, svg_export
   benchmark.py  cli.py
-firmware/esp32_dispatcher/    Arduino sketch + portable C++ core (planner, protocol)
-firmware/host/                the same core compiled for the PC (tests, subprocess transport)
-tests/                        pytest suite (unit, property-based, integration, C++ parity, GUI)
-docs/                         design documents and results
+firmware/esp32_dispatcher/   Arduino sketch + portable C++ core (planner, twin, json, protocol)
+firmware/host/               the same core compiled for the PC (tests, subprocess transport)
+tests/                       pytest suite (contract, unit, property-based, integration, C++ parity, GUI)
+docs/                        design documents and results
 ```
 
 ## Assignment tasks → where to find them
@@ -81,12 +95,12 @@ docs/                         design documents and results
 | 2 | Optimization problem | [docs/01_problem_definition.md](docs/01_problem_definition.md) |
 | 3 | High-level design | [docs/02_high_level_design.md](docs/02_high_level_design.md) |
 | 4 | Low-level design (classes, methods) | [docs/03_low_level_design.md](docs/03_low_level_design.md) |
-| 5 | Allocation method | [docs/04_allocation_algorithm.md](docs/04_allocation_algorithm.md), `dispatch/planner.py` |
-| 6 | Simulation parameters (JSON) | [config/simulation.json](config/simulation.json), [docs/08_parameters_and_formats.md](docs/08_parameters_and_formats.md) |
+| 5 | Allocation method | [docs/04_allocation_algorithm.md](docs/04_allocation_algorithm.md), `dispatch/planner.py`, `dispatch/allocator.py` |
+| 6 | Simulation parameters (JSON) | [config/building.json](config/building.json), [config/settings.json](config/settings.json), [docs/08_parameters_and_formats.md](docs/08_parameters_and_formats.md) |
 | 7 | Request list + auto-generator | `generator.py`, `elevator_sim generate`, [data/requests.csv](data/requests.csv) |
-| 8 | Full simulation + GUI | `simulator.py`, `gui/app.py`, `elevator_sim gui` |
+| 8 | Full simulation + GUI | `simulator.py`, `gui/`, `elevator_sim gui` |
 | 9 | Testing strategy | [docs/05_testing_strategy.md](docs/05_testing_strategy.md), `tests/` |
-| 10 | Output format (allocation + stop lines) | `io_formats.py`, [docs/08_parameters_and_formats.md](docs/08_parameters_and_formats.md) |
+| 10 | Output format | `io_formats.py`, [docs/08_parameters_and_formats.md](docs/08_parameters_and_formats.md) |
 | 11 | ESP32 implementation over WiFi | `firmware/`, [docs/06_protocol_and_esp32.md](docs/06_protocol_and_esp32.md) |
 | 12 | Conclusions | [docs/07_results.md](docs/07_results.md), [docs/benchmark_results.md](docs/benchmark_results.md) |
 

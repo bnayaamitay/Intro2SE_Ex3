@@ -37,9 +37,9 @@ class TrafficSnapshot:
 
 
 class TrafficAnalyzer:
-    def __init__(self, num_floors: int, lobby: int, window_s: float = 600.0,
+    def __init__(self, floors, lobby: int, window_s: float = 600.0,
                  lobby_prior: float = 1.0):
-        self.num_floors = num_floors
+        self.floors = tuple(floors)
         self.lobby = lobby
         self.window_s = window_s
         self.lobby_prior = lobby_prior
@@ -48,7 +48,7 @@ class TrafficAnalyzer:
     @classmethod
     def from_config(cls, cfg: SimulationConfig) -> "TrafficAnalyzer":
         p = cfg.dispatcher.parking
-        return cls(cfg.num_floors, cfg.building.lobby_floor, p.demand_window_s, p.lobby_prior_weight)
+        return cls(cfg.floors, cfg.lobby, p.demand_window_s, p.lobby_prior_weight)
 
     def record(self, time: float, src: int, dst: int) -> None:
         self._events.append((time, src, dst))
@@ -58,10 +58,10 @@ class TrafficAnalyzer:
         while self._events and self._events[0][0] < now - self.window_s:
             self._events.popleft()
 
-    def demand(self, now: float) -> list[float]:
+    def demand(self, now: float) -> dict[int, float]:
         """Relative call intensity per origin floor (with a lobby prior and a uniform floor)."""
         self._expire(now)
-        w = [0.01] * self.num_floors
+        w = {f: 0.01 for f in self.floors}
         w[self.lobby] += self.lobby_prior
         for _, src, _ in self._events:
             w[src] += 1.0
@@ -84,7 +84,8 @@ class ParkingPolicy:
     def __init__(self, analyzer: TrafficAnalyzer):
         self.analyzer = analyzer
 
-    def choose(self, car_id: int, view: BuildingView, park_targets: dict[int, int]) -> int | None:
+    def choose(self, car_id: int, view: BuildingView, park_targets: dict[int, int],
+               served: frozenset[int] | None = None) -> int | None:
         car = next(c for c in view.cars if c.car_id == car_id)
         weights = self.analyzer.demand(view.now)
         others: list[int] = []
@@ -95,16 +96,22 @@ class ParkingPolicy:
                 others.append(c.plan[-1].floor)       # where the busy car will end up
             else:
                 others.append(park_targets.get(c.car_id, c.floor))
-        n = len(weights)
+        items = sorted(weights.items())
 
         def score(f: int) -> float:
             total = 0.0
-            for g, w in enumerate(weights):
+            for g, w in items:
                 d = abs(g - f)
                 for o in others:
                     d = min(d, abs(g - o))
                 total += w * d
             return total
 
-        best = min(range(n), key=lambda f: (round(score(f), 9), abs(f - car.floor)))
+        candidates = sorted(served) if served else [f for f, _ in items]
+        best, best_sc = None, 0.0
+        for f in candidates:                 # ascending floors; mirrored in C++
+            sc = score(f)
+            if (best is None or sc < best_sc - 1e-9
+                    or (sc <= best_sc + 1e-9 and abs(f - car.floor) < abs(best - car.floor))):
+                best, best_sc = f, sc
         return None if best == car.floor else best

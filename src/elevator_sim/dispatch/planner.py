@@ -31,6 +31,11 @@ MODE_WAIT_ONLY = 2   # nearest-car: new passenger's own waiting time only
 
 @dataclass(frozen=True)
 class PlannerParams:
+    """Planning model of ONE car (cars may differ - contract ``Elevator``).
+
+    Distances are in floors (``floor_height`` = 1).  Boarding and alighting use the
+    contract's *mean* boarding time; the real (random) time is unknown when planning.
+    """
     floor_height: float
     vmax: float
     accel: float
@@ -42,24 +47,32 @@ class PlannerParams:
     capacity: int
     w_wait: float = 1.0
     w_ride: float = 1.0
-    fair_threshold: float = 90.0
+    fair_threshold: float = 60.0
     fair_weight: float = 0.0
     w_route_end: float = 0.0
     monotone: bool = True
+    served: frozenset[int] = frozenset()
 
     @classmethod
-    def from_config(cls, cfg: SimulationConfig) -> "PlannerParams":
-        e, o = cfg.elevators, cfg.dispatcher.objective
+    def from_config(cls, cfg: SimulationConfig, car_index: int) -> "PlannerParams":
+        e, o = cfg.elevators[car_index], cfg.dispatcher.objective
         return cls(
-            floor_height=cfg.building.floor_height_m, vmax=e.max_speed_mps,
-            accel=e.acceleration_mps2, t_open=e.door_open_time_s,
-            t_close=e.door_close_time_s, t_board=e.boarding_time_s,
-            t_alight=e.alighting_time_s, min_dwell=e.min_dwell_time_s,
-            capacity=e.capacity_persons, w_wait=o.wait_weight, w_ride=o.ride_weight,
+            floor_height=1.0, vmax=e.max_speed, accel=e.acceleration,
+            t_open=e.door_open_s, t_close=e.door_close_s, t_board=e.boarding.mean,
+            t_alight=e.boarding.mean, min_dwell=0.0, capacity=cfg.capacity(e),
+            w_wait=o.wait_weight, w_ride=o.ride_weight,
             fair_threshold=o.fairness_threshold_s, fair_weight=o.fairness_weight,
             w_route_end=o.route_end_weight,
             monotone=cfg.dispatcher.constraints.monotone_ride,
+            served=frozenset(e.floors),
         )
+
+    @classmethod
+    def all_from_config(cls, cfg: SimulationConfig) -> list["PlannerParams"]:
+        return [cls.from_config(cfg, i) for i in range(len(cfg.elevators))]
+
+    def serves(self, src: int, dst: int) -> bool:
+        return not self.served or (src in self.served and dst in self.served)
 
     def dwell(self, n_alight: int, n_board: int) -> float:
         return max(self.min_dwell, n_alight * self.t_alight + n_board * self.t_board)
@@ -203,6 +216,8 @@ def best_insertion(car: CarSnapshot, plan: Sequence[_Stop], new: PassengerView,
                    pax: Mapping[int, PassengerView], prm: PlannerParams, now: float,
                    mode: int = MODE_MARGINAL) -> InsertionResult | None:
     """Exhaustively try every pickup/drop-off position in ``car``'s plan."""
+    if not prm.serves(new.src, new.target):
+        return None
     plan = list(plan)
     base = evaluate(car, plan, pax, prm, now)
     if not base.feasible:

@@ -2,160 +2,145 @@
 
 ```mermaid
 classDiagram
-  class SimulationConfig {
-    +building: BuildingConfig
-    +elevators: ElevatorConfig
-    +traffic: TrafficConfig
-    +dispatcher: DispatcherConfig
-    +sensors: SensorConfig
-    +remote: RemoteConfig
-    +load(path)$ SimulationConfig
-    +from_dict(data)$ SimulationConfig
-    +to_dict() dict
-    +with_overrides(**sections) SimulationConfig
-    +validate()
-  }
-  class Request { +time +src +target +direction }
-  class Passenger {
-    +pid +request_time +src +target +car_id +state
-    +board_time +arrival_time +predicted_wait +predicted_journey
-    +wait_time() +ride_time() +journey_time()
-  }
-  class Stop { +floor +pickups +dropoffs +park +copy() }
+  class ContractConfig { +seed +building: BuildingSpec +load(path)$ +from_dict(d)$ +to_dict() }
+  class BuildingSpec { +name +floors +elevators +lobby_floor +can_serve(src,dst) +elevator_index(id) }
+  class ElevatorSpec { +id +floors +initial_floor +max_weight_kg +max_persons +door_open_s +door_close_s +max_speed +acceleration +boarding +serves(f) }
+  class BoardingTime { +mean +std +min +sample(z) }
+  class Request { +time_s +request_id +src +dst +direction }
+  class Response { +request_id +elevator_id }
+  class ElevatorState { +elevator_id +time_s +floor +queue +persons +load_kg }
+  class SimulationConfig { +contract +settings +load(building, settings)$ +with_overrides() +with_seed() +capacity(e) }
+  class Settings { +traffic +passengers +dispatcher +sensors +simulation +remote +output }
+  class Passenger { +pid +request_id +src +target +board_s +car_id +state +board_time +arrival_time +predicted_wait +predicted_journey }
+  class Stop { +floor +pickups +dropoffs +park }
   class Elevator {
-    +car_id +phase +floor +plan: list~Stop~ +onboard
-    +position(t) (x,v)
-    +next_event_time() float
-    +snapshot(now) CarSnapshot
-    +apply_assignment(a, p, now, hooks)
-    +park(floor, now)
-    +on_event(now, hooks)
-    +read_sensors(now) SensorReading
+    +name +spec +phase +floor +plan +onboard
+    +position(t) +last_floor(t) +state(now) ElevatorState
+    +insert(p, spec, now, hooks) +park(floor, now) +on_event(now, hooks)
   }
-  class MotionProfile { +duration +state_at(t) +distance_until(t) }
-  class SensorSuite { +read(...) SensorReading +door_obstructed() bool }
   class Simulation {
-    +now +elevators +passengers +stops +listeners
-    +add_request(time, src, target, interactive)
-    +call_now(src, target) Passenger
-    +advance_to(t)
-    +step() bool
-    +run() SimulationResult
-    +view() BuildingView
-    +clear_pending()
+    +now +elevators +passengers +events +listeners +twin
+    +add_request(req) +call_now(src, dst) Passenger
+    +register(req) +admit(p, car_id)
+    +step() +advance_to(t) +run() SimulationResult +view()
   }
-  class Dispatcher {
-    <<abstract>>
-    +name
-    +observe_request(p)
-    +assign(p, view)* Assignment
-    +parking_floor(car_id, view, targets) int?
-    +close()
-  }
-  class InsertionDispatcher { +mode }
-  class MCIDispatcher
-  class GreedyDispatcher
-  class NearestCarDispatcher
-  class RoundRobinDispatcher
-  class RemoteDispatcher { +transport +latencies_ms }
-  class Transport { <<abstract>> +request(line) str +close() }
+  class Allocator { <<abstract>> +configure(cfg) +on_request(req) Response +on_state(st) +close() }
+  class TwinAllocator { +twin: Simulation +params +mode +corrections }
+  class RemoteAllocator { +transport +latencies_ms +stats() }
+  class Transport { <<abstract>> +send(line) +receive() +request(line) }
   class TcpTransport
   class SubprocessTransport
-  class TrafficAnalyzer { +record(t,src,dst) +demand(now) +snapshot(now) }
-  class ParkingPolicy { +choose(car_id, view, targets) int? }
-  class PlannerParams { +from_config(cfg)$ +dwell(na, nb) }
-  class RequestGenerator { +generate(t0, t1) list~Request~ }
-  class ElevatorApp { Tk GUI }
+  class PlannerParams { +from_config(cfg, i)$ +serves(src,dst) +dwell(na,nb) }
+  class TrafficAnalyzer { +record() +demand(now) +snapshot(now) }
+  class ParkingPolicy { +choose(car_id, view, targets, served) }
+  class RequestGenerator { +generate(t0, t1, prefix) }
+  class ElevatorApp
+  class BuildingCanvas { +attach(sim) +redraw() +notify_alight() +show_ticket() }
+  class Kiosk { +set_source(f, reachable) +set_trip(p) +update_live(now) }
 
+  ContractConfig *-- BuildingSpec
+  BuildingSpec *-- "1..16" ElevatorSpec
+  ElevatorSpec *-- BoardingTime
+  SimulationConfig *-- ContractConfig
+  SimulationConfig *-- Settings
   Simulation "1" *-- "K" Elevator
-  Simulation "1" o-- "1" Dispatcher
   Simulation "1" *-- "*" Passenger
-  Elevator *-- MotionProfile
-  Elevator *-- SensorSuite
+  Simulation o-- Allocator
+  Simulation *-- TrafficAnalyzer
+  Simulation *-- ParkingPolicy
   Elevator "1" *-- "*" Stop
-  Dispatcher <|-- InsertionDispatcher
-  InsertionDispatcher <|-- MCIDispatcher
-  InsertionDispatcher <|-- GreedyDispatcher
-  InsertionDispatcher <|-- NearestCarDispatcher
-  InsertionDispatcher <|-- RoundRobinDispatcher
-  Dispatcher <|-- RemoteDispatcher
-  RemoteDispatcher o-- Transport
+  Allocator <|-- TwinAllocator
+  Allocator <|-- RemoteAllocator
+  TwinAllocator *-- Simulation : twin
+  TwinAllocator ..> PlannerParams
+  RemoteAllocator o-- Transport
   Transport <|-- TcpTransport
   Transport <|-- SubprocessTransport
-  Dispatcher *-- TrafficAnalyzer
-  Dispatcher *-- ParkingPolicy
-  InsertionDispatcher ..> PlannerParams
-  RequestGenerator ..> SimulationConfig
+  Allocator ..> Request
+  Allocator ..> Response
+  Allocator ..> ElevatorState
+  ElevatorApp *-- BuildingCanvas
+  ElevatorApp *-- Kiosk
   ElevatorApp ..> Simulation
 ```
 
 ## Main classes
 
-### `config.SimulationConfig` (frozen dataclass tree)
-| Method | Parameters | Returns / effect |
-|---|---|---|
-| `load(path)` | path to JSON | validated config; `ConfigError` on bad JSON, an unknown key or an impossible value |
-| `from_dict(data)` | mapping | same |
-| `to_dict()` |  | plain dict (round-trips through `from_dict`) |
-| `with_overrides(**sections)` | e.g. `dispatcher=…` | validated copy |
-| `initial_floors` (property) |  | starting floor per car |
+### `contract`: the shared contract
+| Item | Description |
+|---|---|
+| `ContractConfig.load(path)` / `from_dict(d)` | parse and validate a config: exact key sets, types, the 8 rules; `ContractError` otherwise |
+| `ContractConfig.to_dict()` | lossless round trip (keeps the original `{min,max}` or array form of `floors`) |
+| `Request`, `Response`, `ElevatorState` | message dataclasses with `to_dict()` / `from_dict()` |
+| `validate_request(req, building)` | rule 6: floors exist and one car serves both |
+| `validate_response(resp, req, building)` | rule 8: the chosen car serves both floors |
+| `message_kind(d)` | `config` / `request` / `response` / `state`, from the key set |
+| `BoardingTime.sample(z)` | `max(min, mean + std·z)` |
 
-### `model`: value objects
-* `Request(time, src, target)`: one line of the request list (validated: `src ≠ target`, `time ≥ 0`).
-* `Passenger`: life-cycle record (`WAITING → RIDING → DELIVERED`) with predicted and actual times.
-* `Stop(floor, pickups, dropoffs, park)`: one stop of a car's plan.
-* `CarSnapshot`, `PassengerView`, `BuildingView`: immutable snapshots handed to dispatchers.
-* `InsertionSpec(pickup_index, pickup_merge, dropoff_index, dropoff_merge)` and
-  `Assignment(car_id, spec, cost, predicted_wait, predicted_journey)`.
-* `apply_insertion(plan, pid, src, dst, spec) -> new plan`.
-
-### `kinematics`
-* `rest_to_rest_time(d, vmax, a)`, `travel_time(x0, v0, target, vmax, a)`: closed-form trip times.
-* `leg_directions(x0, v0, target, a)`: the directions moved during that trip (for `monotone_ride`).
-* `MotionProfile(x0, v0, target, vmax, a)`: `duration`, `state_at(t)`, `distance_until(t)`.
+### `config.SimulationConfig`
+| Method | Description |
+|---|---|
+| `load(building=None, settings=None)` | contract building + project settings; validated |
+| `with_overrides(contract=None, **sections)` | validated copy with a new building and/or settings sections |
+| `with_seed(seed)` | copy with another contract seed |
+| `capacity(e)` | persons the planner may load: `min(max_persons, max_weight_kg // mean_weight_kg)` |
 
 ### `elevator.Elevator`: state machine `IDLE → MOVING → DOOR_OPENING → DWELL → DOOR_CLOSING`
 | Method | Description |
 |---|---|
-| `apply_assignment(a, p, now, hooks)` | insert the passenger into the plan, then re-plan the motion. This can re-target a moving car, extend the dwell, or re-open closing doors |
-| `park(floor, now)` | send an idle car to a parking floor (pre-empted by any assignment) |
-| `on_event(now, hooks)` | advance the state machine at `next_event_time()` |
-| `position(t)`, `display_floor(t)` | exact (x, v) for drawing and snapshots |
-| `snapshot(now)` | `CarSnapshot` for dispatchers |
-| `read_sensors(now)` | noisy `SensorReading` (position, speed, load kg, door, vibration, alarms) |
+| `insert(p, spec, now, hooks)` | insert the passenger into the plan, then re-plan the motion (re-target a moving car, extend the dwell, re-open closing doors) |
+| `on_event(now, hooks)` | advance the state machine at `next_event_time()`; boarding uses each person's `board_s`; over the weight limit → left behind |
+| `park(floor, now)` | send an idle car to a parking floor |
+| `position(t)`, `last_floor(t)` | exact (x, v); contract `floor` = current floor or the last floor passed |
+| `state(now)` | the contract `ElevatorState` |
+| `snapshot(now)`, `read_sensors(now)` | planner snapshot; noisy telemetry |
 
-### `simulator.Simulation`
+### `simulator.Simulation` (the building; also the twin with `twin=True`)
 | Method | Description |
 |---|---|
-| `add_request(time, src, target, interactive=False)` | schedule a call |
-| `call_now(src, target)` | kiosk call at the current time (GUI); returns the `Passenger` with its assigned car |
-| `step()` / `advance_to(t)` / `run()` | process one event / every event up to `t` / until all are delivered |
-| `view()` | `BuildingView` snapshot |
+| `add_request(req)` | schedule a contract `Request` (validated by rule 6) |
+| `call_now(src, dst)` | kiosk call at the current time; returns the `Passenger` with its car and predictions |
+| `register(req)` | create the passenger (draws the standard-normal `z` and the weight) |
+| `admit(p, car_id)` | **car controller**: insert into the chosen car at the cheapest position (`MODE_MARGINAL`) |
+| `step()` / `advance_to(t)` / `run()` | process one event / all events up to `t` / until everyone has arrived |
 | `listeners` | observers receiving `SimEvent(kind, time, car_id, passenger, stop, floor)` |
 
+After a `Request` the simulator calls `allocator.on_request`, checks the `Response` (rule 8), admits the
+person and reports `ElevatorState` for that car. Each car is also reported when it arrives at a floor,
+departs and becomes idle. A person who does not fit (weight) calls again with id `<id>.r` after the
+car leaves (contract §9).
+
 ### `dispatch`
-| Class | Method | Description |
-|---|---|---|
-| `Dispatcher` (ABC) | `assign(p, view) -> Assignment` | choose the car and the insertion for a new call |
-|  | `observe_request(p)` | feed the traffic analyzer |
-|  | `parking_floor(car_id, view, targets)` | where an idle car should wait |
-| `MCIDispatcher` |  | marginal-cost insertion (ours) |
-| `GreedyDispatcher`, `NearestCarDispatcher`, `RoundRobinDispatcher` |  | baselines |
-| `RemoteDispatcher(cfg, transport, algorithm)` |  | delegates `assign` to the ESP32 |
-| `planner.evaluate(car, plan, pax, prm, now, target_pid)` |  | simulate a plan and return `PlanEvaluation(feasible, cost, end_time, target_board, target_arrival)` |
-| `planner.best_insertion(car, plan, new, pax, prm, now, mode)` |  | exhaustive insertion search inside one car |
-| `TrafficAnalyzer.snapshot(now)` |  | rate and pattern (`up-peak`, `down-peak`, `inter-floor`, `mixed`, `idle`) |
-| `create_dispatcher(cfg, algorithm, transport, parking)` |  | factory |
+| Item | Description |
+|---|---|
+| `Allocator` (ABC) | `configure(ContractConfig)`, `on_request(Request) -> Response`, `on_state(ElevatorState)`, `close()` |
+| `TwinAllocator(settings, algorithm)` | digital twin + `choose_car`; `corrections` counts re-synchronisations |
+| `choose_car(view, pv, params, mode, only)` | best (car, insertion) by `mode`; ties → lower car index |
+| `reconcile(twin, i, state, last)` | departure / idle / arrival rules, `_reorder` to the reported queue, `_sanitize` |
+| `RemoteAllocator(settings, transport, algorithm)` | the same interface over the JSON-line protocol |
+| `planner.evaluate(car, plan, pax, prm, now)` | forward simulation of a plan → `PlanEvaluation(feasible, cost, end, board, arrival)` |
+| `planner.best_insertion(car, plan, new, pax, prm, now, mode)` | exhaustive insertion search in one car (returns `None` if the car does not serve both floors) |
+| `TrafficAnalyzer`, `ParkingPolicy` | demand window; idle car parking (k-median over served floors) |
+| `create_allocator(cfg, algorithm, transport)` | factory: `none` → Python, `tcp` / `subprocess` → C++ |
 
-### `generator.RequestGenerator(cfg, seed)`
-* `generate(t0=0, t1=None) -> list[Request]`: piece-wise Poisson arrivals with up/down/inter mixes.
-* `with_preset(cfg, preset, duration, seed)`, `PRESETS`.
+### `generator`, `io_formats`, `metrics`
+* `RequestGenerator(cfg).generate(t0, t1, prefix)`: piece-wise Poisson arrivals, zero-padded ids,
+  re-draws pairs that no car serves.
+* `write_requests` / `read_requests` (strict header, sorted, unique ids), `write_output` / `read_output`,
+  `metrics_from_output` (contract §12 metrics from the CSV alone), `requests_from_output`, `write_metrics`.
+* `compute_metrics`: wait / ride / journey statistics, left behind, prediction error, stops and distance per car.
 
-### `io_formats`
-`write_requests`, `read_requests`, `write_allocation`, `read_allocation`, `write_metrics`, `requests_from_rows`.
+### `gui`
+| Class | Description |
+|---|---|
+| `ElevatorApp` | window, toolbar, wiring (kiosk ↔ simulation ↔ views), KPIs, log, car table |
+| `BuildingCanvas` | the animated building: static layer (sky, structure, shafts) + dynamic layer (cars, people, lanterns, indicators) |
+| `Kiosk` | destination terminal: source selector, round keypad, live trip display |
+| `sprites` | drawing primitives (person, car, sheave, cloud, LED text, kiosk, plant) |
+| `svg_export.canvas_to_svg` | snapshot of a canvas as SVG |
 
 ### Firmware (C++, namespace `sed`)
-* `Params`, `Pax`, `Stop`, `Car`, `World`: fixed-size structs (no heap; about 45 KB static).
-* `travel_time`, `rest_to_rest_time`, `leg_directions`: same formulas as Python.
-* `Result dispatch(const World&, const Params&, int newIdx, int onlyCar)`: the allocation.
-* `ProtocolHandler::handle(line, out, size, micros)`: `PING`, `CFG`, `REQ`, `STATS`.
+* `planner`: `Params` (per car, with served floors), `World`, `Result dispatch(world, params[], newIdx, mode, onlyCar)`.
+* `twin`: `Twin::onRequest(...)`, `Twin::onState(...)`, plus the private state machine, parking and reconcile.
+* `json`: `Json::parse`, `get`, `at`, `isInt`, `strEq`, `onlyKeys`.
+* `protocol`: `ProtocolHandler::handle(line, out, size, micros)`.

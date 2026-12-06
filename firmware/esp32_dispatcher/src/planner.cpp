@@ -204,9 +204,10 @@ Eval evaluate(const World& w, const Car& car, const Params& p, const VStop* plan
 }
 
 // Best insertion inside one car; returns false if no feasible insertion.
-bool best_in_car(const World& w, const Car& car, const Params& p, int newIdx, Result& best,
+bool best_in_car(const World& w, const Car& car, const Params& p, int newIdx, int mode, Result& best,
                  uint32_t& evals) {
   const Pax& np = w.pax[newIdx];
+  if (!p.serves(np.src) || !p.serves(np.dst)) return false;
   int n = car.nst;
   if (n + 2 > MAX_PLAN) return false;
   VStop base[MAX_PLAN];
@@ -258,9 +259,9 @@ bool best_in_car(const World& w, const Car& car, const Params& p, int newIdx, Re
           if (!ev.feasible) continue;
           double marginal = ev.cost - baseCost;
           double score;
-          if (p.mode == MODE_MARGINAL) {
+          if (mode == MODE_MARGINAL) {
             score = marginal;
-          } else if (p.mode == MODE_SELFISH) {
+          } else if (mode == MODE_SELFISH) {
             double wt = ev.board - np.treq;
             score = p.w_wait * wt + p.w_ride * (ev.arrival - ev.board) + fair(wt, p);
           } else {
@@ -289,14 +290,14 @@ bool best_in_car(const World& w, const Car& car, const Params& p, int newIdx, Re
 
 }  // namespace
 
-Result dispatch(const World& w, const Params& p, int newIdx, int onlyCar) {
+Result dispatch(const World& w, const Params* params, int newIdx, int mode, int onlyCar) {
   Result best;
   uint32_t evals = 0;
   for (int c = 0; c < w.ncars; c++) {
     const Car& car = w.cars[c];
     if (onlyCar >= 0 && car.id != onlyCar) continue;
     Result r;
-    if (!best_in_car(w, car, p, newIdx, r, evals)) continue;
+    if (!best_in_car(w, car, params[car.id], newIdx, mode, r, evals)) continue;
     if (!best.ok || r.score < best.score - TIE_EPS) best = r;
   }
   best.evaluations = evals;

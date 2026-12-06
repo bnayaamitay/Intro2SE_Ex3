@@ -1,0 +1,96 @@
+{
+  "seed": 42,
+  "building": {
+    "name": "Ariel Tower",
+    "address": "Science Park, Ariel",
+    "floors": {
+      "min": 0,
+      "max": 19
+    },
+    "metadata": {
+      "building_type": "office",
+      "lobby_floor": 0,
+      "occupants": 800,
+      "timezone": "Asia/Jerusalem",
+      "notes": "Default building for Ex3: 20 floors, 4 destination-dispatch elevators."
+    },
+    "elevators": [
+      {
+        "id": "E1",
+        "floors": {
+          "min": 0,
+          "max": 19
+        },
+        "initial_floor": 0,
+        "max_weight_kg": 1000,
+        "max_persons": 13,
+        "door_open_s": 2.0,
+        "door_close_s": 2.5,
+        "max_speed_floors_per_s": 0.7,
+        "acceleration_floors_per_s2": 0.3,
+        "boarding_time_s": {
+          "mean": 1.0,
+          "std": 0.3,
+          "min": 0.4
+        }
+      },
+      {
+        "id": "E2",
+        "floors": {
+          "min": 0,
+          "max": 19
+        },
+        "initial_floor": 0,
+        "max_weight_kg": 1000,
+        "max_persons": 13,
+        "door_open_s": 2.0,
+        "door_close_s": 2.5,
+        "max_speed_floors_per_s": 0.7,
+        "acceleration_floors_per_s2": 0.3,
+        "boarding_time_s": {
+          "mean": 1.0,
+          "std": 0.3,
+          "min": 0.4
+        }
+      },
+      {
+        "id": "E3",
+        "floors": {
+          "min": 0,
+          "max": 19
+        },
+        "initial_floor": 0,
+        "max_weight_kg": 1000,
+        "max_persons": 13,
+        "door_open_s": 2.0,
+        "door_close_s": 2.5,
+        "max_speed_floors_per_s": 0.7,
+        "acceleration_floors_per_s2": 0.3,
+        "boarding_time_s": {
+          "mean": 1.0,
+          "std": 0.3,
+          "min": 0.4
+        }
+      },
+      {
+        "id": "E4",
+        "floors": {
+          "min": 0,
+          "max": 19
+        },
+        "initial_floor": 0,
+        "max_weight_kg": 1000,
+        "max_persons": 13,
+        "door_open_s": 2.0,
+        "door_close_s": 2.5,
+        "max_speed_floors_per_s": 0.7,
+        "acceleration_floors_per_s2": 0.3,
+        "boarding_time_s": {
+          "mean": 1.0,
+          "std": 0.3,
+          "min": 0.4
+        }
+      }
+    ]
+  }
+}

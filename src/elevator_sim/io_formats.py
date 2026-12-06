@@ -1,18 +1,19 @@
-"""CSV formats.
+"""CSV/JSON files exactly as defined by the class contract.
 
-Input — time-based request list (``data/*.csv``)::
+``requests.csv`` (contract section 11)::
 
-    time,src,target
-    3.27,0,13
+    request_id,time_s,src,dst
+    R0001,3.10,0,7
 
-Output — the same columns plus the allocation, and one STOP line per stop::
+``output.csv`` (contract section 12) - one row per passenger per event::
 
-    time,src,target,elevator,event,request_id,boarded,alighted,wait_s,journey_s
-    3.27,0,13,B,REQUEST,0,,,11.40,38.65
-    14.67,0,0,B,STOP,,0,,,
+    request_id,time_s,src,dst,elevator_id,event,floor
+    R0001,3.10,0,7,E1,ASSIGN,0
+    R0001,5.10,0,7,E1,PICKUP,0
+    R0001,22.22,0,7,E1,DROPOFF,7
 
-For STOP lines ``src`` = ``target`` = the stop floor; ``boarded``/``alighted`` hold
-space-separated request ids.  Lines are sorted by time (REQUEST before STOP on ties).
+Rows are sorted by time; ties keep the order ASSIGN < PICKUP < DROPOFF and then
+request_id.  Request ids are zero-padded so text order equals numeric order.
 """
 
 from __future__ import annotations
@@ -22,73 +23,83 @@ import json
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from .model import Request, car_letter
-from .simulator import SimulationResult
+from .contract import ContractError, Request
+from .simulator import OutputEvent, SimulationResult
 
-REQUEST_HEADER = ["time", "src", "target"]
-OUTPUT_HEADER = ["time", "src", "target", "elevator", "event", "request_id",
-                 "boarded", "alighted", "wait_s", "journey_s"]
+REQUEST_HEADER = ["request_id", "time_s", "src", "dst"]
+OUTPUT_HEADER = ["request_id", "time_s", "src", "dst", "elevator_id", "event", "floor"]
+EVENT_ORDER = {"ASSIGN": 0, "PICKUP": 1, "DROPOFF": 2}
 
 
 def write_requests(path: str | Path, requests: Iterable[Request]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    rows = sorted(requests, key=lambda r: (r.time_s, r.request_id))
     with path.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(REQUEST_HEADER)
-        for r in requests:
-            w.writerow([f"{r.time:.2f}", r.src, r.target])
+        for r in rows:
+            w.writerow([r.request_id, f"{r.time_s:.2f}", r.src, r.dst])
 
 
-def read_requests(path: str | Path, num_floors: int | None = None) -> list[Request]:
+def read_requests(path: str | Path, floors: Sequence[int] | None = None) -> list[Request]:
     out: list[Request] = []
+    seen: set[str] = set()
     with Path(path).open(newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
-        if reader.fieldnames is None or [h.strip() for h in reader.fieldnames[:3]] != REQUEST_HEADER:
-            raise ValueError(f"{path}: header must start with {','.join(REQUEST_HEADER)}")
+        if reader.fieldnames != REQUEST_HEADER:
+            raise ContractError(f"{path}: header must be exactly {','.join(REQUEST_HEADER)}")
         for line, row in enumerate(reader, start=2):
             try:
-                r = Request(float(row["time"]), int(row["src"]), int(row["target"]))
+                r = Request(float(row["time_s"]), row["request_id"].strip(), int(row["src"]), int(row["dst"]))
             except (TypeError, ValueError) as exc:
-                raise ValueError(f"{path}:{line}: {exc}") from exc
-            if num_floors is not None and not (0 <= r.src < num_floors and 0 <= r.target < num_floors):
-                raise ValueError(f"{path}:{line}: floor out of range 0..{num_floors - 1}")
+                raise ContractError(f"{path}:{line}: {exc}") from exc
+            if r.request_id in seen:
+                raise ContractError(f"{path}:{line}: duplicate request_id {r.request_id}")
+            seen.add(r.request_id)
+            if floors is not None and (r.src not in floors or r.dst not in floors):
+                raise ContractError(f"{path}:{line}: floor outside the building")
+            if out and (r.time_s, r.request_id) < (out[-1].time_s, out[-1].request_id):
+                raise ContractError(f"{path}:{line}: rows must be sorted by time_s, then request_id")
             out.append(r)
-    out.sort()
     return out
 
 
-def allocation_rows(result: SimulationResult) -> list[list[str]]:
-    rows: list[tuple[float, int, list[str]]] = []
-    for p in result.passengers:
-        rows.append((p.request_time, 0, [
-            f"{p.request_time:.2f}", str(p.src), str(p.target),
-            car_letter(p.car_id) if p.car_id is not None else "", "REQUEST", str(p.pid), "", "",
-            f"{p.wait_time:.2f}" if p.wait_time is not None else "",
-            f"{p.journey_time:.2f}" if p.journey_time is not None else ""]))
-    for s in result.stops:
-        rows.append((s.arrival_time, 1, [
-            f"{s.arrival_time:.2f}", str(s.floor), str(s.floor), car_letter(s.car_id), "STOP", "",
-            " ".join(map(str, s.boarded)), " ".join(map(str, s.alighted)), "", ""]))
-    rows.sort(key=lambda r: (r[0], r[1]))
-    return [r[2] for r in rows]
+def output_rows(events: Sequence[OutputEvent]) -> list[OutputEvent]:
+    return sorted(events, key=lambda e: (round(e.time_s, 6), EVENT_ORDER[e.event], e.request_id))
 
 
-def write_allocation(path: str | Path, result: SimulationResult) -> None:
+def write_output(path: str | Path, result: SimulationResult) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(OUTPUT_HEADER)
-        w.writerows(allocation_rows(result))
+        for e in output_rows(result.events):
+            w.writerow([e.request_id, f"{e.time_s:.2f}", e.src, e.dst, e.elevator_id, e.event, e.floor])
 
 
-def read_allocation(path: str | Path) -> list[dict[str, str]]:
+def read_output(path: str | Path) -> list[dict[str, str]]:
     with Path(path).open(newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         if reader.fieldnames != OUTPUT_HEADER:
-            raise ValueError(f"{path}: unexpected header {reader.fieldnames}")
+            raise ContractError(f"{path}: unexpected header {reader.fieldnames}")
         return list(reader)
+
+
+def metrics_from_output(rows: Sequence[dict[str, str]]) -> dict[str, float]:
+    """Contract section 12 metrics computed from the file alone."""
+    t: dict[str, dict[str, float]] = {}
+    for r in rows:
+        t.setdefault(r["request_id"], {})[r["event"]] = float(r["time_s"])
+    done = [v for v in t.values() if {"ASSIGN", "PICKUP", "DROPOFF"} <= set(v)]
+    if not done:
+        return {"requests": len(t), "completed": 0}
+    n = len(done)
+    return {"requests": len(t), "completed": n,
+            "wait_avg": sum(v["PICKUP"] - v["ASSIGN"] for v in done) / n,
+            "ride_avg": sum(v["DROPOFF"] - v["PICKUP"] for v in done) / n,
+            "total_avg": sum(v["DROPOFF"] - v["ASSIGN"] for v in done) / n}
 
 
 def write_metrics(path: str | Path, result: SimulationResult, extra: dict | None = None) -> None:
@@ -99,7 +110,7 @@ def write_metrics(path: str | Path, result: SimulationResult, extra: dict | None
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def requests_from_rows(rows: Sequence[dict[str, str]]) -> list[Request]:
-    """Recover the original request list from an allocation file (round-trip check)."""
-    return sorted(Request(float(r["time"]), int(r["src"]), int(r["target"]))
-                  for r in rows if r["event"] == "REQUEST")
+def requests_from_output(rows: Sequence[dict[str, str]]) -> list[Request]:
+    """Recover the request list from an output file (same leading columns)."""
+    return sorted((Request(float(r["time_s"]), r["request_id"], int(r["src"]), int(r["dst"]))
+                   for r in rows if r["event"] == "ASSIGN"), key=lambda r: (r.time_s, r.request_id))

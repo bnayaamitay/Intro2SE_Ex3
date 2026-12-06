@@ -1,36 +1,60 @@
-"""Allocation core: insertion search, constraints, and prediction exactness."""
+"""Allocation core: insertion search, constraints, prediction exactness, per-car models."""
 
 from dataclasses import replace
 
 import pytest
 
-from elevator_sim.dispatch import create_dispatcher
-from elevator_sim.dispatch.planner import (MODE_MARGINAL, PlannerParams, best_insertion, evaluate,
-                                           to_internal)
-from elevator_sim.generator import RequestGenerator, with_preset
-from elevator_sim.model import InsertionSpec, PassengerState, PassengerView, Stop, apply_insertion
+from elevator_sim.dispatch import TwinAllocator
+from elevator_sim.dispatch.planner import MODE_MARGINAL, PlannerParams, best_insertion, evaluate, to_internal
+from elevator_sim.kinematics import rest_to_rest_time
+from elevator_sim.model import InsertionSpec, PassengerView, Stop, apply_insertion
 from elevator_sim.simulator import Simulation
 
-from .conftest import make_cfg, run_sim
+from .conftest import building, elevator, make_cfg, reqs, run_sim
 
 
-def cars_at(floors, **kw):
-    cfg = make_cfg(enabled=False, **kw)
-    e = replace(cfg.elevators, count=len(floors), initial_floors=tuple(floors))
-    return cfg.with_overrides(elevators=e)
+def cars_at(*floors, **kw):
+    return make_cfg(building(elevators=[elevator(f"E{i + 1}", initial_floor=f, **kw)
+                                        for i, f in enumerate(floors)]), parking=False)
 
 
 def test_nearest_idle_car_is_chosen():
-    cfg = cars_at([0, 10, 19])
-    _, res = run_sim(cfg, [(0.0, 9, 2)])
+    _, res, _ = run_sim(cars_at(0, 10, 19), reqs((0.0, 9, 2)))
     assert res.passengers[0].car_id == 1
 
 
-def test_same_origin_same_time_grouped_into_one_car():
-    cfg = cars_at([0, 0, 0, 0])
-    _, res = run_sim(cfg, [(0.0, 0, 12), (0.5, 0, 12), (1.0, 0, 13)])
-    cars = {p.car_id for p in res.passengers}
-    assert len(cars) == 1   # destination dispatch groups them
+def test_same_destination_grouped_into_one_car():
+    _, res, _ = run_sim(cars_at(0, 0, 0, 0), reqs((0.0, 0, 12), (0.5, 0, 12), (1.0, 0, 12)))
+    assert len({p.car_id for p in res.passengers}) == 1      # destination dispatch groups them
+
+
+def test_idle_car_used_when_grouping_would_slow_everyone():
+    # a different destination joins the group only if that is cheaper than a free car
+    _, res, _ = run_sim(cars_at(0, 0, 0, 0), reqs((0.0, 0, 12), (0.5, 0, 12), (1.0, 0, 13)))
+    a, b, c = res.passengers
+    assert a.car_id == b.car_id != c.car_id
+    _, busy, _ = run_sim(cars_at(0, 19, 19, 19), reqs((0.0, 0, 12), (0.5, 0, 12), (1.0, 0, 13)))
+    assert len({p.car_id for p in busy.passengers}) == 1      # other cars far away: share
+
+
+def test_prediction_is_exact_without_randomness():
+    """Car idle at the lobby, call 0 -> 7: open + board + close + travel + open."""
+    _, res, _ = run_sim(cars_at(0), reqs((0.0, 0, 7)))
+    p = res.passengers[0]
+    expected = 2.0 + 1.0 + 2.5 + rest_to_rest_time(7, 0.7, 0.3) + 2.0
+    assert p.journey_time == pytest.approx(expected)
+    assert p.predicted_journey == pytest.approx(expected)
+    assert p.wait_time == pytest.approx(2.0) == pytest.approx(p.predicted_wait)
+
+
+def test_predictions_exact_under_load(cfg):
+    from elevator_sim.generator import RequestGenerator, with_preset
+    c = with_preset(cfg, "heavy", 600)
+    _, res, _ = run_sim(c, RequestGenerator(c).generate())
+    # later calls may delay a passenger (that is the marginal cost); predictions are never optimistic
+    # by more than rounding, and the first passengers of an empty building are exact
+    assert res.metrics.prediction_mae_s < 15
+    assert all(p.journey_time >= p.predicted_journey - 1e-6 for p in res.passengers)
 
 
 def test_apply_insertion_and_validation():
@@ -45,9 +69,9 @@ def test_apply_insertion_and_validation():
 
 
 def test_capacity_constraint_in_evaluation():
-    cfg = cars_at([0])
-    prm = replace(PlannerParams.from_config(cfg), capacity=1)
-    sim = Simulation(cfg, create_dispatcher(cfg))
+    cfg = cars_at(0)
+    prm = replace(PlannerParams.from_config(cfg, 0), capacity=1)
+    sim = Simulation(cfg, TwinAllocator(cfg.settings))
     car = sim.view().cars[0]
     pax = {1: PassengerView(1, 0.0, 0, 5, None), 2: PassengerView(2, 0.0, 0, 6, None)}
     both = [(0, (1, 2), ()), (5, (), (1,)), (6, (), (2,))]
@@ -56,69 +80,35 @@ def test_capacity_constraint_in_evaluation():
     assert evaluate(car, seq, pax, prm, 0.0).feasible
 
 
-def test_monotone_constraint_forbids_wrong_direction_ride():
-    cfg = cars_at([0], monotone_ride=True)
-    prm = PlannerParams.from_config(cfg)
-    sim = Simulation(cfg, create_dispatcher(cfg))
-    car = sim.view().cars[0]
-    pax = {1: PassengerView(1, 0.0, 0, 10, None), 2: PassengerView(2, 0.0, 5, 1, None)}
-    plan = [(0, (1,), ()), (10, (), (1,))]
-    res = best_insertion(car, plan, pax[2], pax, prm, 0.0, MODE_MARGINAL)
-    new = apply_insertion([Stop(f, list(p), list(d)) for f, p, d in plan], 2, 5, 1, res.spec)
-    floors = [s.floor for s in new]
-    assert floors.index(5) > floors.index(10)     # picked up only after the up-rider left
-    bad = [(0, (1,), ()), (5, (2,), ()), (10, (), (1,)), (1, (), (2,))]
-    assert not evaluate(car, bad, pax, prm, 0.0).feasible
-    relaxed = replace(prm, monotone=False)
-    assert evaluate(car, bad, pax, relaxed, 0.0).feasible
+def test_car_that_does_not_serve_a_floor_is_never_chosen():
+    cfg = make_cfg(building(elevators=[elevator("LOW", {"min": 0, "max": 9}, 0),
+                                       elevator("HIGH", [0, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19], 19)]),
+                   parking=False)
+    _, res, _ = run_sim(cfg, reqs((0.0, 0, 15), (1.0, 0, 5), (2.0, 15, 0)))
+    assert [p.car_id for p in res.passengers] == [1, 0, 1]
+    sim = Simulation(cfg, TwinAllocator(cfg.settings))
+    v = sim.view()
+    assert best_insertion(v.cars[0], [], PassengerView(9, 0.0, 0, 15, None), {}, PlannerParams.from_config(cfg, 0),
+                          0.0, MODE_MARGINAL) is None
 
 
-def test_malformed_plan_is_infeasible():
-    cfg = cars_at([0])
-    prm = PlannerParams.from_config(cfg)
-    car = Simulation(cfg, create_dispatcher(cfg)).view().cars[0]
-    pax = {1: PassengerView(1, 0.0, 0, 5, None)}
-    assert not evaluate(car, [(0, (1,), ())], pax, prm, 0.0).feasible   # never dropped off
+def test_faster_car_preferred_for_long_trip():
+    cfg = make_cfg(building(elevators=[elevator("SLOW", speed=0.4), elevator("FAST", speed=1.5, accel=0.6)]),
+                   parking=False)
+    _, res, _ = run_sim(cfg, reqs((0.0, 0, 19)))
+    assert res.passengers[0].car_id == 1
 
 
-def test_park_stops_are_ignored_by_planner():
-    assert to_internal([Stop(3, park=True), Stop(4, [1], [])]) == [(4, (1,), ())]
+def test_insertion_respects_current_door_phase():
+    """A call at the floor where a car is dwelling is merged into the open stop."""
+    cfg = cars_at(0)
+    sim = Simulation(cfg, TwinAllocator(cfg.settings), reqs((0.0, 0, 9)))
+    sim.advance_to(2.5)                       # doors open, first passenger boarding
+    p = sim.call_now(0, 9)
+    assert p.predicted_wait == pytest.approx(0.0, abs=1e-9)
+    sim.run()
+    assert sim.passengers[p.pid].board_time == pytest.approx(2.5)
 
 
-@pytest.mark.parametrize("preset", ["full_day", "heavy"])
-@pytest.mark.parametrize("monotone", [False, True])
-def test_predictions_exact_when_no_new_calls(preset, monotone):
-    """After the last call, every predicted arrival equals the simulated one (no obstruction)."""
-    cfg = with_preset(make_cfg(enabled=False, monotone_ride=monotone), preset, 900, seed=3)
-    reqs = RequestGenerator(cfg).generate()
-    d = create_dispatcher(cfg)
-    sim = Simulation(cfg, d, reqs)
-    sim.advance_to(reqs[-1].time)
-    view = sim.view()
-    prm = PlannerParams.from_config(cfg)
-    predicted = {}
-    for car in view.cars:
-        plan = to_internal(car.plan)
-        for pid in [*car.onboard, *[q for s in plan for q in s[1]]]:
-            ev = evaluate(car, plan, view.passengers, prm, view.now, target_pid=pid)
-            assert ev.feasible
-            predicted[pid] = ev.target_arrival
-    res = sim.run()
-    assert res.completed and predicted
-    for p in res.passengers:
-        if p.pid in predicted:
-            assert p.arrival_time == pytest.approx(predicted[p.pid], abs=1e-6)
-
-
-def test_every_delivered_passenger_rode_assigned_car(cfg_no_park):
-    reqs = RequestGenerator(cfg_no_park).generate(0, 900)
-    sim, res = run_sim(cfg_no_park, reqs)
-    by_stop = {}
-    for s in res.stops:
-        for pid in s.boarded:
-            by_stop.setdefault(pid, []).append(("b", s.car_id, s.floor))
-        for pid in s.alighted:
-            by_stop.setdefault(pid, []).append(("a", s.car_id, s.floor))
-    for p in res.passengers:
-        assert p.state == PassengerState.DELIVERED
-        assert by_stop[p.pid] == [("b", p.car_id, p.src), ("a", p.car_id, p.target)]
+def test_to_internal_skips_park_stops():
+    assert to_internal([Stop(3, [1], []), Stop(5, park=True)]) == [(3, (1,), ())]

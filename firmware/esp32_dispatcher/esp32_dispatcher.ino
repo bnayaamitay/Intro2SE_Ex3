@@ -1,7 +1,9 @@
 // ESP32 Smart Elevator Dispatcher
 // ---------------------------------
-// Runs the Marginal-Cost Insertion allocation (src/planner.cpp) and serves the PC
-// simulator over WiFi (TCP, line protocol - see docs/06_protocol.md).
+// Receives the class-contract JSON messages (config, Request, ElevatorState) from the
+// PC simulator over WiFi (TCP, one JSON per line - see docs/06_protocol.md), keeps a
+// digital twin of the building (src/twin.cpp) and answers every Request with a
+// Response chosen by Marginal-Cost Insertion (src/planner.cpp).
 // The same protocol is also available on the USB serial port (115200 baud).
 //
 // WiFi: by default the board starts its own access point
@@ -30,14 +32,14 @@
 #define LED_PIN 2
 #endif
 
-static const size_t LINE_MAX = 32768;
+static const size_t LINE_MAX = 12288;   // a contract config line for 16 cars fits
 static char lineBuf[LINE_MAX];
 static size_t lineLen = 0;
 static char serialBuf[LINE_MAX];
 static size_t serialLen = 0;
-static char reply[512];
+static char reply[256];
 
-static sed::ProtocolHandler handler;  // ~45 KB of static state (no heap)
+static sed::ProtocolHandler handler;  // twin + planner + JSON pool: ~110 KB static, no heap
 WiFiServer server(TCP_PORT);
 WiFiClient client;
 
@@ -67,9 +69,10 @@ static void startWifi() {
 
 static void handleLine(char* line, Print& out) {
   digitalWrite(LED_PIN, HIGH);
-  handler.handle(line, reply, sizeof reply, micros_now);
-  out.print(reply);
-  out.print('\n');
+  if (handler.handle(line, reply, sizeof reply, micros_now)) {  // ElevatorState has no reply
+    out.print(reply);
+    out.print('\n');
+  }
   digitalWrite(LED_PIN, LOW);
 }
 
@@ -85,7 +88,7 @@ static void pump(Stream& in, Print& out, char* buf, size_t& len) {
       buf[len++] = c;
     } else {  // overflow: drop the line
       len = 0;
-      out.print("ERR - line too long\n");
+      out.print("ERR line too long\n");
     }
   }
 }
@@ -94,7 +97,7 @@ void setup() {
   pinMode(LED_PIN, OUTPUT);
   Serial.begin(115200);
   delay(200);
-  Serial.println("\n[boot] Smart Elevator Dispatcher (MCI) ready");
+  Serial.println("\n[boot] Smart Elevator Dispatcher (contract twin + MCI) ready");
   startWifi();
   server.begin();
   server.setNoDelay(true);
@@ -116,8 +119,8 @@ void loop() {
   static uint32_t lastReport = 0;
   if (millis() - lastReport > 10000) {
     lastReport = millis();
-    Serial.printf("[stats] requests=%lu heap=%u\n", (unsigned long)handler.requests(),
-                  (unsigned)ESP.getFreeHeap());
+    Serial.printf("[stats] requests=%lu corrections=%lu heap=%u\n", (unsigned long)handler.requests(),
+                  (unsigned long)handler.twin().corrections, (unsigned)ESP.getFreeHeap());
   }
   delay(1);
 }

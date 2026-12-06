@@ -14,6 +14,7 @@ constexpr int MAX_PAX = 512;
 constexpr int MAX_STOPS_TOTAL = 512;
 constexpr int MAX_REFS = 2048;
 constexpr int MAX_PLAN = 64;      // stops in one car's plan
+constexpr int MAX_FLOORS = 128;   // floor span supported (min..min+127)
 
 enum Phase { IDLE = 0, MOVING = 1, DOOR_OPENING = 2, DWELL = 3, DOOR_CLOSING = 4 };
 enum Mode { MODE_MARGINAL = 0, MODE_SELFISH = 1, MODE_WAIT_ONLY = 2 };
@@ -24,7 +25,9 @@ struct Params {
   int capacity = 13;
   double w_wait = 1.0, w_ride = 1.0, fair_threshold = 90.0, fair_weight = 0.0, w_route_end = 0.0;
   bool monotone = true;
-  int mode = MODE_MARGINAL;
+  int floor_min = 0;              // served floors: bitmap over [floor_min, floor_min+MAX_FLOORS)
+  bool served[MAX_FLOORS] = {};
+  bool serves(int f) const { int k = f - floor_min; return k >= 0 && k < MAX_FLOORS && served[k]; }
 };
 
 struct Pax {
@@ -70,7 +73,7 @@ double travel_time(double x0, double v0, double target, double vmax, double acce
 int leg_directions(double x0, double v0, double target, double accel, int out[2]);
 
 // Allocation: choose car + insertion for passenger index `newIdx`.
-// `onlyCar` >= 0 restricts the search to that car id (round-robin).
-Result dispatch(const World& w, const Params& p, int newIdx, int onlyCar = -1);
+// `params[c]` is the model of car c (cars differ). `onlyCar` >= 0 restricts the search.
+Result dispatch(const World& w, const Params* params, int newIdx, int mode, int onlyCar = -1);
 
 }  // namespace sed

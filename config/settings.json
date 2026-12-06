@@ -1,0 +1,101 @@
+{
+  "_comment": "Project-specific settings that the class contract does not cover. The building and the seed live in building.json (contract format).",
+  "traffic": {
+    "duration_s": 3600,
+    "preset": null,
+    "floor_weights": null,
+    "phases": [
+      {
+        "name": "morning up-peak",
+        "start_s": 0,
+        "end_s": 900,
+        "rate_per_min": 6.0,
+        "mix": {
+          "up": 0.8,
+          "down": 0.05,
+          "inter": 0.15
+        }
+      },
+      {
+        "name": "mid-morning",
+        "start_s": 900,
+        "end_s": 1800,
+        "rate_per_min": 3.0,
+        "mix": {
+          "up": 0.3,
+          "down": 0.3,
+          "inter": 0.4
+        }
+      },
+      {
+        "name": "lunch",
+        "start_s": 1800,
+        "end_s": 2700,
+        "rate_per_min": 5.0,
+        "mix": {
+          "up": 0.4,
+          "down": 0.4,
+          "inter": 0.2
+        }
+      },
+      {
+        "name": "evening down",
+        "start_s": 2700,
+        "end_s": 3600,
+        "rate_per_min": 5.0,
+        "mix": {
+          "up": 0.05,
+          "down": 0.8,
+          "inter": 0.15
+        }
+      }
+    ]
+  },
+  "passengers": {
+    "mean_weight_kg": 75.0,
+    "weight_stddev_kg": 12.0
+  },
+  "dispatcher": {
+    "algorithm": "mci",
+    "objective": {
+      "wait_weight": 1.0,
+      "ride_weight": 1.0,
+      "fairness_threshold_s": 60.0,
+      "fairness_weight": 0.05,
+      "route_end_weight": 0.5
+    },
+    "constraints": {
+      "monotone_ride": false
+    },
+    "parking": {
+      "enabled": true,
+      "idle_delay_s": 3.0,
+      "demand_window_s": 600.0,
+      "lobby_prior_weight": 1.0
+    }
+  },
+  "sensors": {
+    "position_noise_floors": 0.002,
+    "speed_noise": 0.003,
+    "door_obstruction_probability": 0.0,
+    "door_obstruction_delay_s": 3.0,
+    "vibration_alarm_rms": 0.35
+  },
+  "simulation": {
+    "drain_timeout_s": 1800,
+    "gui_tick_ms": 33,
+    "gui_default_speed": 4.0
+  },
+  "remote": {
+    "transport": "none",
+    "host": "192.168.4.1",
+    "port": 5005,
+    "timeout_s": 3.0,
+    "native_binary": "build/host_dispatcher"
+  },
+  "output": {
+    "requests_csv": "data/requests.csv",
+    "output_csv": "output/output.csv",
+    "metrics_json": "output/metrics.json"
+  }
+}

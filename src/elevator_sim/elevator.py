@@ -5,7 +5,10 @@
       +------------------------- plan empty -------------------------+
                                   (else MOVING to next stop)
 
-The timing rules here are exactly the ones assumed by ``dispatch.planner.evaluate``.
+Positions are in floors.  Each car has its own contract parameters (speed,
+acceleration, doors, capacity, served floors).  Dwell = the sum of the *actual*
+boarding/alighting times of the people at the stop (contract: one random time per
+person, used for both entering and leaving).  The planner predicts with the mean.
 """
 
 from __future__ import annotations
@@ -16,8 +19,9 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from .config import SimulationConfig
-from .kinematics import MotionProfile
-from .model import (DOOR_PHASES, Assignment, CarPhase, CarSnapshot, Passenger,
+from .contract import ElevatorState
+from .kinematics import EPS, MotionProfile
+from .model import (DOOR_PHASES, CarPhase, CarSnapshot, InsertionSpec, Passenger,
                     PassengerState, Stop, apply_insertion)
 from .sensors import SensorReading, SensorSuite
 
@@ -26,7 +30,7 @@ INF = math.inf
 
 @dataclass
 class StopRecord:
-    """One executed stop (becomes a STOP line in the allocation output)."""
+    """One executed stop."""
     car_id: int
     floor: int
     arrival_time: float
@@ -38,27 +42,28 @@ class CarHooks(Protocol):
     def on_stop(self, record: StopRecord) -> None: ...
     def on_board(self, p: Passenger, car: "Elevator", t: float) -> None: ...
     def on_alight(self, p: Passenger, car: "Elevator", t: float) -> None: ...
+    def on_left_behind(self, p: Passenger, car: "Elevator", t: float) -> None: ...
     def on_idle(self, car: "Elevator", t: float) -> None: ...
     def passenger(self, pid: int) -> Passenger: ...
 
 
 class Elevator:
-    def __init__(self, car_id: int, cfg: SimulationConfig, initial_floor: int,
-                 rng: random.Random | None = None, park_delay: float | None = None):
-        e = cfg.elevators
-        self.park_delay = park_delay  # None -> parking disabled
+    def __init__(self, car_id: int, cfg: SimulationConfig, rng: random.Random | None = None,
+                 park_delay: float | None = None, enforce_weight: bool = True):
+        spec = cfg.elevators[car_id]
         self.car_id = car_id
-        self.h = cfg.building.floor_height_m
-        self.vmax, self.accel = e.max_speed_mps, e.acceleration_mps2
-        self.t_open, self.t_close = e.door_open_time_s, e.door_close_time_s
-        self.t_board, self.t_alight = e.boarding_time_s, e.alighting_time_s
-        self.min_dwell = e.min_dwell_time_s
-        self.capacity = e.capacity_persons
+        self.spec = spec
+        self.name = spec.id
+        self.vmax, self.accel = spec.max_speed, spec.acceleration
+        self.t_open, self.t_close = spec.door_open_s, spec.door_close_s
+        self.capacity = cfg.capacity(spec)
+        self.max_weight = spec.max_weight_kg if enforce_weight else INF
+        self.served = frozenset(spec.floors)
+        self.park_delay = park_delay  # None -> parking disabled
         self.obstruction_delay = cfg.sensors.door_obstruction_delay_s
-        self.sensors = SensorSuite(cfg.sensors, e.rated_load_kg, self.h, self.vmax,
-                                   rng or random.Random(car_id))
+        self.sensors = SensorSuite(cfg.sensors, spec.max_weight_kg, self.vmax, rng or random.Random(car_id))
         self.phase = CarPhase.IDLE
-        self.floor = initial_floor
+        self.floor = spec.initial_floor
         self.plan: list[Stop] = []
         self.park_target: int | None = None
         self.onboard: dict[int, Passenger] = {}
@@ -67,7 +72,7 @@ class Elevator:
         self.profile: MotionProfile | None = None
         self.profile_start = 0.0
         self.park_check_at: float | None = None
-        self.odometer_m = 0.0
+        self.odometer = 0.0
         self.stops_made = 0
         self._current_stop: StopRecord | None = None
 
@@ -75,10 +80,17 @@ class Elevator:
     def position(self, t: float) -> tuple[float, float]:
         if self.phase == CarPhase.MOVING and self.profile is not None:
             return self.profile.state_at(t - self.profile_start)
-        return self.floor * self.h, 0.0
+        return float(self.floor), 0.0
 
     def display_floor(self, t: float) -> float:
-        return self.position(t)[0] / self.h
+        return self.position(t)[0]
+
+    def last_floor(self, t: float) -> int:
+        """Contract ``floor``: current floor, or the last floor passed while moving."""
+        if self.phase != CarPhase.MOVING:
+            return self.floor
+        x, v = self.position(t)
+        return math.floor(x + EPS) if v >= 0 else math.ceil(x - EPS)
 
     def next_event_time(self) -> float:
         if self.phase == CarPhase.IDLE:
@@ -98,22 +110,28 @@ class Elevator:
         return {CarPhase.DOOR_OPENING: "opening", CarPhase.DWELL: "open",
                 CarPhase.DOOR_CLOSING: "closing"}.get(self.phase, "closed")
 
+    @property
+    def in_door_phase(self) -> bool:
+        return self.phase in DOOR_PHASES
+
     def snapshot(self, now: float) -> CarSnapshot:
         x, v = self.position(now)
-        floor = self.floor if self.phase != CarPhase.MOVING else int(round(x / self.h))
+        floor = self.floor if self.phase != CarPhase.MOVING else int(round(x))
         return CarSnapshot(self.car_id, self.phase, floor, x, v, self.phase_start,
                            self.phase_end, tuple(self.onboard), tuple(s.copy() for s in self.plan))
+
+    def state(self, now: float) -> ElevatorState:
+        """Contract ``ElevatorState`` report."""
+        return ElevatorState(self.name, now, self.last_floor(now), tuple(s.floor for s in self.plan),
+                             self.load, round(self.load_kg, 1))
 
     def read_sensors(self, now: float) -> SensorReading:
         x, v = self.position(now)
         return self.sensors.read(now, x, v, self.load_kg, self.door_state)
 
     # ------------------------------------------------------ plan changes
-    def apply_assignment(self, a: Assignment, p: Passenger, now: float,
-                         hooks: CarHooks) -> None:
-        if a.car_id != self.car_id:
-            raise ValueError("assignment for another car")
-        self.plan = apply_insertion(self.plan, p.pid, p.src, p.target, a.spec)
+    def insert(self, p: Passenger, spec: InsertionSpec, now: float, hooks: CarHooks) -> None:
+        self.plan = apply_insertion(self.plan, p.pid, p.src, p.target, spec)
         self.park_target = None
         self.park_check_at = None
         self._on_plan_changed(now, hooks)
@@ -135,15 +153,12 @@ class Elevator:
                 self._depart_or_open(now)
         elif ph == CarPhase.MOVING:
             target = self.plan[0].floor if self.plan else self.park_target
-            if target is not None and (self.profile is None or target * self.h != self.profile.target):
+            if target is not None and (self.profile is None or target != self.profile.target):
                 self._start_motion(now, target)
         elif ph == CarPhase.DWELL:
             s0 = self.plan[0]
-            nb = len(s0.pickups)
-            na = len(s0.dropoffs)
-            if nb or na:
-                self._exchange(s0, now, hooks)
-                self.phase_end += na * self.t_alight + nb * self.t_board
+            if s0.pickups or s0.dropoffs:
+                self.phase_end += self._exchange(s0, now, hooks)
         elif ph == CarPhase.DOOR_CLOSING:
             s0 = self.plan[0]
             if s0.pickups or s0.dropoffs:
@@ -165,10 +180,7 @@ class Elevator:
                 self.park_target = None
                 self._set_phase(CarPhase.IDLE, now, INF)
         elif ph == CarPhase.DOOR_OPENING:
-            s0 = self.plan[0]
-            na, nb = len(s0.dropoffs), len(s0.pickups)
-            self._exchange(s0, now, hooks)
-            dwell = max(self.min_dwell, na * self.t_alight + nb * self.t_board)
+            dwell = self._exchange(self.plan[0], now, hooks)
             self._set_phase(CarPhase.DWELL, now, now + dwell)
         elif ph == CarPhase.DWELL:
             extra = self.obstruction_delay if self.sensors.door_obstructed() else 0.0
@@ -203,38 +215,47 @@ class Elevator:
     def _start_motion(self, now: float, floor: int) -> None:
         x, v = self.position(now)
         if self.phase == CarPhase.MOVING and self.profile is not None:
-            self.odometer_m += self.profile.distance_until(now - self.profile_start)
-        self.profile = MotionProfile(x, v, floor * self.h, self.vmax, self.accel)
+            self.odometer += self.profile.distance_until(now - self.profile_start)
+        self.profile = MotionProfile(x, v, float(floor), self.vmax, self.accel)
         self.profile_start = now
         self._set_phase(CarPhase.MOVING, now, now + self.profile.duration)
 
     def _finish_motion(self, now: float) -> None:
         assert self.profile is not None
-        self.odometer_m += self.profile.distance_until(self.profile.duration)
-        self.floor = int(round(self.profile.target / self.h))
+        self.odometer += self.profile.distance_until(self.profile.duration)
+        self.floor = int(round(self.profile.target))
         self.profile = None
 
-    def _exchange(self, stop: Stop, now: float, hooks: CarHooks) -> None:
-        """Alight then board the passengers listed on ``stop`` (lists are consumed)."""
+    def _exchange(self, stop: Stop, now: float, hooks: CarHooks) -> float:
+        """Alight then board the people listed on ``stop``; return the time it takes."""
         rec = self._current_stop
+        busy = 0.0
         for pid in stop.dropoffs:
             p = self.onboard.pop(pid)
             p.state, p.arrival_time = PassengerState.DELIVERED, now
+            busy += p.board_s
             if rec is not None:
                 rec.alighted.append(pid)
             hooks.on_alight(p, self, now)
         for pid in stop.pickups:
             p = hooks.passenger(pid)
-            if len(self.onboard) >= self.capacity:
-                raise RuntimeError(f"car {self.car_id} over capacity boarding {pid}")
+            if len(self.onboard) >= self.capacity or self.load_kg + p.weight_kg > self.max_weight:
+                self._drop_from_plan(pid)
+                hooks.on_left_behind(p, self, now)
+                continue
             p.state, p.board_time = PassengerState.RIDING, now
+            busy += p.board_s
             self.onboard[pid] = p
             if rec is not None:
                 rec.boarded.append(pid)
             hooks.on_board(p, self, now)
         stop.dropoffs.clear()
         stop.pickups.clear()
+        return busy
 
-    @property
-    def in_door_phase(self) -> bool:
-        return self.phase in DOOR_PHASES
+    def _drop_from_plan(self, pid: int) -> None:
+        """Forget a passenger who could not board (contract: they will call again)."""
+        for s in self.plan[1:]:
+            if pid in s.dropoffs:
+                s.dropoffs.remove(pid)
+        self.plan = [self.plan[0]] + [s for s in self.plan[1:] if s.pickups or s.dropoffs]

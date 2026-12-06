@@ -6,11 +6,11 @@ import os
 import statistics
 import time
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .config import SimulationConfig
-from .dispatch import create_dispatcher
+from .dispatch import create_allocator
 from .generator import RequestGenerator, with_preset
 from .simulator import Simulation
 
@@ -41,10 +41,12 @@ class Row:
 def _run_one(job: tuple[SimulationConfig, str, int, float, str, str, bool]):
     cfg, preset, seed, duration, label, alg, parking = job
     c = with_preset(cfg, preset, duration, seed)
+    if not parking:
+        d = c.dispatcher
+        c = c.with_overrides(dispatcher=replace(d, parking=replace(d.parking, enabled=False)))
     reqs = RequestGenerator(c).generate()
-    d = create_dispatcher(c, alg, "none", parking)
     t0 = time.perf_counter()
-    m = Simulation(c, d, reqs).run().metrics
+    m = Simulation(c, create_allocator(c, alg, "none"), reqs).run().metrics
     return preset, label, m, (time.perf_counter() - t0) * 1000 / max(1, len(reqs))
 
 
@@ -78,13 +80,16 @@ def run_benchmark(cfg: SimulationConfig, presets: list[str], seeds: int = 5, dur
 
 
 def write_markdown(path: str, rows: list[Row], cfg: SimulationConfig, seeds: int, duration: float) -> None:
-    e = cfg.elevators
+    e = cfg.elevators[0]
     lines = [
         "# Benchmark results",
         "",
-        f"Building: {cfg.num_floors} floors, {e.count} cars x {e.capacity_persons} persons, "
-        f"{e.max_speed_mps} m/s, {e.acceleration_mps2} m/s^2. Each cell is the mean over "
-        f"{seeds} seeds of {duration:.0f} s of traffic; all algorithms see the same request lists.",
+        f"Building '{cfg.building.name}': {cfg.num_floors} floors, {len(cfg.elevators)} cars "
+        f"(e.g. {e.id}: {e.max_persons} persons, {e.max_speed} floors/s, {e.acceleration} floors/s^2, "
+        f"boarding N({e.boarding.mean}, {e.boarding.std}) s). Each cell is the mean over "
+        f"{seeds} seeds of {duration:.0f} s of traffic; all algorithms see the same request lists "
+        f"and the same random boarding times. Allocation goes through the class contract "
+        f"(Request -> Response, ElevatorState reports).",
         "",
         "Times in seconds. *Journey* = call -> arrival at destination (the objective).",
         "",

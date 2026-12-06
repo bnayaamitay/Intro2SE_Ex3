@@ -1,4 +1,4 @@
-// Host build of the ESP32 dispatcher: same protocol over stdin/stdout.
+// Host build of the ESP32 dispatcher: same contract JSON-line protocol over stdin/stdout.
 // Used by the test-suite (C++ <-> Python parity) and by `--transport subprocess`
 // to run full simulations against the firmware logic without hardware.
 #include <chrono>
@@ -17,14 +17,13 @@ static uint32_t micros_now() {
 int main() {
   std::ios::sync_with_stdio(false);
   static sed::ProtocolHandler handler;
-  static char out[512];
+  static char out[1024];
   std::string line;
   while (std::getline(std::cin, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line.empty()) continue;
     if (line == "QUIT") break;
-    handler.handle(line.c_str(), out, sizeof out, micros_now);
-    std::cout << out << '\n' << std::flush;
+    if (handler.handle(line.c_str(), out, sizeof out, micros_now)) std::cout << out << '\n' << std::flush;
   }
   return 0;
 }

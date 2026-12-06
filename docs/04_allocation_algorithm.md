@@ -6,7 +6,7 @@ Each car owns an ordered **stop plan**. When a destination call `(s, d)` arrives
 feasible way of inserting "pick up at `s`" and "drop off at `d`" into *every* car's plan. For each
 candidate we **simulate the whole plan forward** with the exact motion and door model, and we compute
 how much the total cost of that car's passengers would grow. The candidate with the smallest growth
-wins, and the passenger is told the car's letter immediately.
+wins, and the passenger is told the car's id (E1, E2, …) immediately.
 
 Because the cost includes the **delay imposed on passengers already assigned**, MCI avoids the classic
 failure of "nearest car" and greedy methods. Those methods keep adding stops to one car and starve the
@@ -15,7 +15,7 @@ people already riding it: in our runs greedy reached waits of 600+ s, while MCI 
 ## Pseudocode
 
 ```
-assign(call p = (τ, s, d), building snapshot):
+assign(call p = (τ, s, d), building state from the digital twin):
     best ← none
     for car in cars:                                   # K cars
         base ← evaluate(car, car.plan).cost
@@ -64,7 +64,31 @@ the C++ core takes a few microseconds; on the ESP32 it is still far below human-
 | Optional no-wrong-way rides | `monotone_ride = true` |
 | Traffic learning + parking | `TrafficAnalyzer` keeps a sliding 10-min window of calls. After 3 s idle, a car parks at the floor that minimises the demand-weighted distance to the nearest car (greedy k-median). In up-peak this sends idle cars to the lobby; in inter-floor traffic it spreads them out |
 
+## Running behind the class contract: the digital twin
+
+The contract tells the allocator only the call (`Request`) and, from time to time, where each car is
+and which floors it will stop at (`ElevatorState`). MCI needs more: who is waiting for which car, the
+stop order, and the door phase of every car. `TwinAllocator` (`dispatch/allocator.py`, and `twin.cpp`
+on the ESP32) therefore keeps its own **deterministic copy of the building**:
+
+1. **On a Request:** advance the twin to `time_s`, run the insertion search above on every car, answer
+   with the best car, and insert the passenger into that car exactly as the building's car controller
+   will (cheapest position, `MODE_MARGINAL`).
+2. **On an ElevatorState:** advance the twin and reconcile. Motion is deterministic and only boarding
+   times are random, so the twin is re-timed at the moments that end a dwell: when a report shows the
+   car *departing* a stop or becoming *idle*. If the reported `queue` differs (a building that orders
+   stops differently), the twin's stops are re-ordered to it, and people whose stop disappeared are
+   treated as already picked up or delivered.
+
+The twin plans with the mean boarding time (the real one is unknown in advance). With `std = 0` it is
+exact (zero corrections, tested for all four algorithms). Every request draws its random number from
+the contract seed in request order, so all algorithms face the same people.
+
 ## Parameter tuning
+
+The weights below were tuned on the earlier metre-based model of the same building (2.5 m/s, 1 m/s²);
+the contract building uses equivalent values in floors (0.7 floors/s, 0.3 floors/s²), so the defaults
+were kept.
 
 Mean journey time averaged over 6 traffic presets × 8 seeds (1 hour each); "max wait" is the mean of
 the worst wait per run. *nm* = `monotone_ride` off.

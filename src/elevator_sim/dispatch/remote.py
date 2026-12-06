@@ -1,37 +1,70 @@
-"""Dispatcher that delegates every allocation decision to the ESP32 (or its host build).
+"""Allocator that runs on the ESP32 (or its host build) and talks the class contract.
+
+Every contract message is sent as one line of compact JSON (``docs/06_protocol.md``):
+the ``SimulationConfig`` once, then each ``Request`` (answered by a ``Response``) and
+each ``ElevatorState`` (no answer).  Two extra text commands exist outside the
+contract: ``PING`` and ``SETTINGS`` (project parameters such as the algorithm), and
+``STATS`` for diagnostics.
 
 Transports:
 * ``TcpTransport``        - WiFi TCP socket to the ESP32 (default 192.168.4.1:5005)
 * ``SubprocessTransport`` - stdin/stdout of ``build/host_dispatcher`` (same C++ code)
-
-Parking (traffic learning) stays on the PC side: the ESP32 is the allocation unit.
 """
 
 from __future__ import annotations
 
+import json
 import socket
 import subprocess
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from ..config import SimulationConfig
-from ..model import Assignment, BuildingView, PassengerView
-from ..protocol import MODES, ProtocolError, decode_assignment, encode_config, encode_request
-from .base import Dispatcher
+from ..config import Settings, SimulationConfig
+from ..contract import ContractConfig, ContractError, ElevatorState, Request, Response
+from .allocator import MODES, Allocator
+
+
+class ProtocolError(RuntimeError):
+    """The device answered something unexpected."""
+
+
+def dumps(obj) -> str:
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+
+
+def settings_message(settings: Settings, algorithm: str) -> str:
+    d = settings.dispatcher
+    o, k = d.objective, d.parking
+    return "SETTINGS " + dumps({
+        "algorithm": algorithm,
+        "wait_weight": o.wait_weight, "ride_weight": o.ride_weight,
+        "fairness_threshold_s": o.fairness_threshold_s, "fairness_weight": o.fairness_weight,
+        "route_end_weight": o.route_end_weight, "monotone_ride": d.constraints.monotone_ride,
+        "parking": k.enabled, "idle_delay_s": k.idle_delay_s, "demand_window_s": k.demand_window_s,
+        "lobby_prior_weight": k.lobby_prior_weight, "mean_weight_kg": settings.passengers.mean_weight_kg,
+    })
 
 
 class Transport(ABC):
     @abstractmethod
+    def send(self, line: str) -> None:
+        """Send one line (no reply expected)."""
+
+    @abstractmethod
+    def receive(self) -> str:
+        """Read one reply line (without newline)."""
+
     def request(self, line: str) -> str:
-        """Send one line, return the reply line (without newline)."""
+        self.send(line)
+        return self.receive()
 
     def close(self) -> None:
         pass
 
 
 class TcpTransport(Transport):
-    def __init__(self, host: str, port: int, timeout: float = 2.0, retries: int = 3):
+    def __init__(self, host: str, port: int, timeout: float = 3.0, retries: int = 3):
         last: Exception | None = None
         for attempt in range(retries):
             try:
@@ -46,15 +79,17 @@ class TcpTransport(Transport):
         self.sock.settimeout(timeout)
         self._buf = b""
 
-    def request(self, line: str) -> str:
-        self.sock.sendall(line.encode("ascii") + b"\n")
+    def send(self, line: str) -> None:
+        self.sock.sendall(line.encode("utf-8") + b"\n")
+
+    def receive(self) -> str:
         while b"\n" not in self._buf:
             chunk = self.sock.recv(4096)
             if not chunk:
                 raise ConnectionError("ESP32 closed the connection")
             self._buf += chunk
         reply, self._buf = self._buf.split(b"\n", 1)
-        return reply.decode("ascii").strip()
+        return reply.decode("utf-8").strip()
 
     def close(self) -> None:
         try:
@@ -69,12 +104,15 @@ class SubprocessTransport(Transport):
         if not binary.exists():
             raise FileNotFoundError(f"{binary} not found - run `make native` first")
         self.proc = subprocess.Popen([str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     text=True, bufsize=1)
+                                     text=True, bufsize=1, encoding="utf-8")
 
-    def request(self, line: str) -> str:
-        assert self.proc.stdin and self.proc.stdout
+    def send(self, line: str) -> None:
+        assert self.proc.stdin
         self.proc.stdin.write(line + "\n")
         self.proc.stdin.flush()
+
+    def receive(self) -> str:
+        assert self.proc.stdout
         reply = self.proc.stdout.readline()
         if not reply:
             raise ConnectionError("host dispatcher exited")
@@ -102,42 +140,54 @@ def make_transport(cfg: SimulationConfig, kind: str) -> Transport:
     raise ValueError(f"unknown transport {kind!r}")
 
 
-class RemoteDispatcher(Dispatcher):
-    def __init__(self, cfg: SimulationConfig, transport: Transport, algorithm: str = "mci",
-                 parking: bool | None = None):
-        super().__init__(cfg, parking)
+class RemoteAllocator(Allocator):
+    def __init__(self, settings: Settings, transport: Transport, algorithm: str = "mci"):
         if algorithm not in MODES:
-            raise ValueError(f"algorithm {algorithm!r} not supported remotely")
+            raise ValueError(f"unknown algorithm {algorithm!r}; choose from {sorted(MODES)}")
         self.name = f"{algorithm}@esp32"
+        self.settings = settings
         self.algorithm = algorithm
         self.transport = transport
-        self._seq = 0
-        self._rr = 0
         self.latencies_ms: list[float] = []
-        self.device_micros: list[int] = []
         hello = transport.request("PING")
         if not hello.startswith("PONG"):
             raise ProtocolError(f"unexpected greeting {hello!r}")
         self.device = hello
-        ok = transport.request(encode_config(self.params, MODES[algorithm]))
-        if ok != "OK CFG":
+        ok = transport.request(settings_message(settings, algorithm))
+        if ok != "OK SETTINGS":
+            raise ProtocolError(f"settings rejected: {ok!r}")
+
+    def configure(self, config: ContractConfig) -> None:
+        ok = self.transport.request(dumps(config.to_dict()))
+        if ok != "OK CONFIG":
             raise ProtocolError(f"config rejected: {ok!r}")
 
-    def assign(self, p: PassengerView, view: BuildingView) -> Assignment:
-        self._seq += 1
-        only = -1
-        if self.algorithm == "round_robin":
-            only = view.cars[self._rr % len(view.cars)].car_id
-            self._rr += 1
+    def on_request(self, req: Request) -> Response:
         t0 = time.perf_counter()
-        reply = self.transport.request(encode_request(self._seq, view, p.pid, only))
+        reply = self.transport.request(dumps(req.to_dict()))
         self.latencies_ms.append((time.perf_counter() - t0) * 1000)
-        ra = decode_assignment(reply)
-        if ra.seq != self._seq:
-            raise ProtocolError(f"reply for seq {ra.seq}, expected {self._seq}")
-        self.device_micros.append(ra.micros)
-        return Assignment(ra.car_id, ra.spec, ra.marginal, ra.board - p.request_time,
-                          ra.arrival - p.request_time)
+        if reply.startswith("ERR"):
+            raise ProtocolError(f"{req.request_id}: {reply}")
+        try:
+            resp = Response.from_dict(json.loads(reply))
+        except (json.JSONDecodeError, ContractError) as exc:
+            raise ProtocolError(f"bad Response {reply!r}: {exc}") from exc
+        if resp.request_id != req.request_id:
+            raise ProtocolError(f"Response for {resp.request_id}, expected {req.request_id}")
+        return resp
+
+    def on_state(self, state: ElevatorState) -> None:
+        self.transport.send(dumps(state.to_dict()))
+
+    def stats(self) -> dict[str, int]:
+        reply = self.transport.request("STATS")
+        if not reply.startswith("STATS"):
+            raise ProtocolError(f"unexpected STATS reply {reply!r}")
+        return {k: int(v) for k, v in (kv.split("=") for kv in reply.split()[1:])}
+
+    @property
+    def corrections(self) -> int:
+        return self.stats()["corrections"]
 
     def close(self) -> None:
         self.transport.close()

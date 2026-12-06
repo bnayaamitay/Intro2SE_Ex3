@@ -1,0 +1,204 @@
+"""The ESP32 firmware logic (host build): contract protocol and Python <-> C++ parity.
+
+The same C++ sources (planner, twin, JSON, protocol) are compiled for the ESP32 and
+for this host binary, so equal decisions here prove the board decides like Python.
+"""
+
+import json
+import socket
+import subprocess
+import threading
+from dataclasses import replace
+
+import pytest
+
+from elevator_sim.contract import ContractConfig, ElevatorState, Request
+from elevator_sim.dispatch import TwinAllocator, create_allocator
+from elevator_sim.dispatch.remote import (ProtocolError, RemoteAllocator, SubprocessTransport, TcpTransport,
+                                          dumps, settings_message)
+from elevator_sim.generator import RequestGenerator, with_preset
+from elevator_sim.simulator import Simulation
+
+from .conftest import building, elevator, make_cfg, run_sim
+
+pytestmark = pytest.mark.native
+
+
+@pytest.fixture
+def dev(native_binary):
+    t = SubprocessTransport(native_binary)
+    yield t
+    t.close()
+
+
+# ------------------------------------------------------------------ protocol
+def test_ping_settings_config_request_state(dev, cfg):
+    assert dev.request("PING").startswith("PONG SmartElevatorESP32")
+    assert dev.request(settings_message(cfg.settings, "mci")) == "OK SETTINGS"
+    assert dev.request(dumps(cfg.contract.to_dict())) == "OK CONFIG"
+    reply = json.loads(dev.request(dumps(Request(0.0, "R0001", 0, 9).to_dict())))
+    assert set(reply) == {"request_id", "elevator_id"} and reply["request_id"] == "R0001"
+    assert reply["elevator_id"] in {e.id for e in cfg.elevators}
+    dev.send(dumps(ElevatorState(reply["elevator_id"], 0.0, 0, (0, 9), 0, 0.0).to_dict()))   # no reply
+    stats = dev.request("STATS")
+    assert stats.startswith("STATS requests=1 states=1") and "errors=0" in stats
+
+
+@pytest.mark.parametrize("line, err", [
+    ("{not json", "ERR"),
+    ('SETTINGS {"algorithm":"telepathy"}', "ERR unknown algorithm"),
+    ('SETTINGS {"warp":1}', "ERR unknown settings key"),
+    ('{"request_id":"R1","time_s":0,"src":0,"dst":3}', "ERR not configured"),
+    ('{"hello":1}', "ERR"),
+])
+def test_protocol_errors_before_config(dev, line, err):
+    assert dev.request(line).startswith(err)
+
+
+def _config_reply(dev, doc):
+    return dev.request(dumps(doc))
+
+
+def test_config_validation_on_device(dev):
+    assert _config_reply(dev, building()) == "OK CONFIG"
+    bad = building()
+    bad["building"]["elevators"][0]["color"] = "red"
+    assert _config_reply(dev, bad).startswith("ERR")
+    bad = building(elevators=[elevator("A"), elevator("A")])
+    assert "duplicate" in _config_reply(dev, bad)
+    bad = building(elevators=[elevator("A", {"min": 0, "max": 30})])
+    assert _config_reply(dev, bad).startswith("ERR")
+    bad = building(elevators=[elevator("A", [0, 5], initial_floor=3)])
+    assert _config_reply(dev, bad).startswith("ERR")
+    bad = building(elevators=[elevator("A", minimum=3.0)])
+    assert _config_reply(dev, bad).startswith("ERR")
+
+
+def test_request_errors_after_config(dev):
+    assert _config_reply(dev, building(elevators=[elevator("A", [0, 1, 2])], floors={"min": 0, "max": 5})) \
+        == "OK CONFIG"
+    assert dev.request(dumps({"request_id": "R1", "time_s": 0, "src": 0, "dst": 4})).startswith("ERR no elevator")
+    assert dev.request(dumps({"request_id": "R1", "time_s": 0, "src": 2, "dst": 2})) == "ERR bad Request"
+    assert dev.request(dumps({"request_id": "R1", "time_s": 0, "src": 0, "dst": 2, "vip": True})) == \
+        "ERR bad Request"
+    dev.send(dumps({"elevator_id": "NOPE", "time_s": 0, "floor": 0, "queue": []}))
+    assert "errors=4" in dev.request("STATS")
+
+
+def test_remote_allocator_rejects_bad_device(native_binary, cfg):
+    class Liar(SubprocessTransport):
+        def request(self, line):
+            return "HELLO" if line == "PING" else super().request(line)
+
+    t = Liar(native_binary)
+    with pytest.raises(ProtocolError):
+        RemoteAllocator(cfg.settings, t)
+    t.close()
+    with pytest.raises(ValueError):
+        create_allocator(cfg, "telepathy", "subprocess")
+
+
+# -------------------------------------------------------------------- parity
+def _compare(cfg, algorithm, preset, duration):
+    c = with_preset(cfg, preset, duration)
+    rq = RequestGenerator(c).generate()
+    _, py, a_py = run_sim(c, rq, algorithm, "none")
+    a_cc = create_allocator(c, algorithm, "subprocess")
+    try:
+        cc = Simulation(c, a_cc, rq).run()
+        corr = a_cc.stats()["corrections"]
+    finally:
+        a_cc.close()
+    assign = lambda r: [(e.request_id, e.elevator_id) for e in r.events if e.event == "ASSIGN"]  # noqa: E731
+    assert assign(py) == assign(cc)
+    assert py.events == [replace(e) for e in cc.events]
+    assert corr == a_py.corrections
+    return corr
+
+
+@pytest.mark.parametrize("algorithm", ["mci", "greedy", "nearest", "round_robin"])
+def test_parity_default_building(native_binary, cfg_random, algorithm):
+    assert _compare(cfg_random, algorithm, "lunch", 1200) > 0
+
+
+def odd_building(std):
+    return make_cfg(building(floors={"min": -2, "max": 15}, lobby_floor=0, seed=7, elevators=[
+        elevator("L1", {"min": -2, "max": 15}, 0, persons=6, speed=0.8, accel=0.35, std=std),
+        elevator("L2", [0, 2, 4, 6, 8, 10, 12, 14, -2], 4, persons=8, speed=1.0, accel=0.4, std=std),
+        elevator("L3", {"min": -2, "max": 5}, -2, persons=5, speed=0.5, accel=0.25, std=std),
+        elevator("L4", {"min": 0, "max": 15}, 15, persons=10, speed=1.2, accel=0.5, std=std)]))
+
+
+@pytest.mark.parametrize("std", [0.0, 0.3])
+@pytest.mark.parametrize("preset", ["heavy", "up_peak"])
+def test_parity_odd_building(native_binary, std, preset):
+    corr = _compare(odd_building(std), "mci", preset, 900)
+    assert (corr == 0) == (std == 0.0)
+
+
+@pytest.mark.slow
+def test_parity_full_day(native_binary, cfg_random):
+    _compare(cfg_random, "mci", "full_day", 3600)
+
+
+# ----------------------------------------------------------------------- TCP
+class FakeEsp32:
+    """Local TCP server bridging to the host build: the PC side cannot tell it from the board."""
+
+    def __init__(self, binary):
+        self.srv = socket.socket()
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(1)
+        self.port = self.srv.getsockname()[1]
+        self.proc = subprocess.Popen([str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                     bufsize=1)
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        conn, _ = self.srv.accept()
+        f = conn.makefile("rw", newline="\n")
+        threading.Thread(target=self._pump_out, args=(f,), daemon=True).start()
+        try:
+            for line in f:
+                self.proc.stdin.write(line)
+                self.proc.stdin.flush()
+        except (OSError, ValueError):
+            pass
+        conn.close()
+
+    def _pump_out(self, f):
+        try:
+            for line in self.proc.stdout:
+                f.write(line)
+                f.flush()
+        except (OSError, ValueError):
+            pass
+
+    def close(self):
+        self.proc.kill()
+        self.proc.wait()
+        for stream in (self.proc.stdin, self.proc.stdout):
+            try:
+                stream.close()
+            except OSError:
+                pass
+        self.srv.close()
+
+
+def test_simulation_over_tcp_matches_local(native_binary, cfg_random):
+    esp = FakeEsp32(native_binary)
+    try:
+        c = cfg_random.with_overrides(remote=replace(cfg_random.remote, host="127.0.0.1", port=esp.port))
+        c = with_preset(c, "lunch", 600)
+        rq = RequestGenerator(c).generate()
+        _, local, _ = run_sim(c, rq, "mci", "none")
+        _, remote, _ = run_sim(c, rq, "mci", "tcp")
+        assert remote.algorithm == "mci@esp32"
+        assert remote.events == local.events
+    finally:
+        esp.close()
+
+
+def test_unreachable_esp_raises():
+    with pytest.raises(ConnectionError):
+        TcpTransport("127.0.0.1", 1, timeout=0.2, retries=1)
