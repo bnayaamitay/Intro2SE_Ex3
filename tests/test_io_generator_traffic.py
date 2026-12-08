@@ -164,12 +164,19 @@ def test_stop_time_is_door_open_instant(tmp_path):
     _, res, _ = run_sim(cfg, rq)
     write_output(tmp_path / "o.csv", res)
     rows = read_output(tmp_path / "o.csv")
-    events = {(r["elevator_id"], r["floor"], r["time_s"]) for r in rows if r["event"] in ("PICKUP", "DROPOFF")}
-    people_stops = [r for r in rows if r["event"] == "STOP" and r["request_id"] != "-"]
-    assert people_stops and all((r["elevator_id"], r["floor"], r["time_s"]) in events for r in people_stops)
-    stops = {(r["elevator_id"], r["floor"], r["time_s"]) for r in rows if r["event"] == "STOP"}
-    unmatched = [e for e in events if e not in stops]
-    assert len(unmatched) <= 12      # late boarders during the dwell of an already open stop
+    events = [r for r in rows if r["event"] in ("PICKUP", "DROPOFF")]
+    stops_by_car: dict[str, list[tuple[float, str]]] = {}
+    for r in rows:
+        if r["event"] == "STOP":
+            stops_by_car.setdefault(r["elevator_id"], []).append((float(r["time_s"]), r["floor"]))
+    exact = 0
+    for e in events:
+        t = float(e["time_s"])
+        # the car's latest stop at or before the event must be at the event's floor (same dwell)
+        prior = [s for s in stops_by_car[e["elevator_id"]] if s[0] <= t]
+        assert prior and max(prior, key=lambda s: s[0])[1] == e["floor"]
+        exact += any(s == (t, e["floor"]) for s in prior)
+    assert exact >= 0.9 * len(events)    # most events share the STOP time; a few are late boarders
 
 
 def test_stop_rows_validate_against_schema(tmp_path):

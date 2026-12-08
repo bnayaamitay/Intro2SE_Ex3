@@ -87,7 +87,7 @@ R0002,12.73,0,13
 
 The first four columns are the request; then the car, the event and the floor. Each request produces
 three rows: `ASSIGN` (at the call, at `src`), `PICKUP` (boarding, at `src`) and `DROPOFF` (arrival, at `dst`).
-In addition, every actual car stop (doors opening) gets one `STOP` row: `time_s` = the moment the doors open (the same instant as the `PICKUP`/`DROPOFF` rows there),
+In addition, every actual car stop (doors opening) gets one `STOP` row: `time_s` = the moment the doors finish opening; a `PICKUP`/`DROPOFF` at that stop happens at that time or later during the same dwell (late boarders), never after the doors close and never at another floor,
 `floor` = that floor (`src` and `dst` repeat it), `elevator_id` = the car, and `request_id` = the ids of
 the requests boarding or leaving there, joined by `;` (`-` if nobody). The number of `STOP` rows equals
 the sum of `stops_per_car` in `metrics.json`. `STOP` rows are ignored by the metric computation.
