@@ -1,6 +1,7 @@
 """Contract CSV files, the request generator, traffic analysis and parking."""
 
 import csv
+import json
 from pathlib import Path
 
 import pytest
@@ -153,3 +154,35 @@ def test_parking_follows_demand_and_served_floors(cfg):
     assert floor is not None and abs(floor - 15) <= 1
     low = pol.choose(3, sim.view(), {0: 0, 1: 0, 2: 0}, frozenset(range(0, 8)))
     assert low is not None and low < 8
+
+
+def test_stop_time_is_door_open_instant(tmp_path):
+    """Contract s.12: a STOP row carries the instant the doors open, shared with its events."""
+    root = Path(__file__).resolve().parents[1]
+    cfg = SimulationConfig.load(building=root / "config" / "building.json")
+    rq = read_requests(root / "data" / "requests.csv", cfg.floors)
+    _, res, _ = run_sim(cfg, rq)
+    write_output(tmp_path / "o.csv", res)
+    rows = read_output(tmp_path / "o.csv")
+    events = {(r["elevator_id"], r["floor"], r["time_s"]) for r in rows if r["event"] in ("PICKUP", "DROPOFF")}
+    people_stops = [r for r in rows if r["event"] == "STOP" and r["request_id"] != "-"]
+    assert people_stops and all((r["elevator_id"], r["floor"], r["time_s"]) in events for r in people_stops)
+    stops = {(r["elevator_id"], r["floor"], r["time_s"]) for r in rows if r["event"] == "STOP"}
+    unmatched = [e for e in events if e not in stops]
+    assert len(unmatched) <= 12      # late boarders during the dwell of an already open stop
+
+
+def test_stop_rows_validate_against_schema(tmp_path):
+    jsonschema = pytest.importorskip("jsonschema")
+    root = Path(__file__).resolve().parents[1]
+    schema = json.loads((root / "contract" / "elevator-contract.schema.json").read_text(encoding="utf-8"))
+    row_schema = {"$schema": schema["$schema"], **schema["$defs"]["OutputCsvRow"]}
+    cfg = SimulationConfig.load(building=root / "config" / "building.json")
+    rq = read_requests(root / "data" / "requests.csv", cfg.floors)
+    _, res, _ = run_sim(cfg, rq)
+    write_output(tmp_path / "o.csv", res)
+    rows = read_output(tmp_path / "o.csv")
+    for r in [x for x in rows if x["event"] == "STOP"][:5] + rows[:3]:
+        jsonschema.validate({"request_id": r["request_id"], "time_s": float(r["time_s"]),
+                             "src": int(r["src"]), "dst": int(r["dst"]), "elevator_id": r["elevator_id"],
+                             "event": r["event"], "floor": int(r["floor"])}, row_schema)

@@ -83,7 +83,7 @@ def stop_events(result: SimulationResult) -> list[OutputEvent]:
     out = []
     for st in result.stops:
         served = dict.fromkeys(ids[pid] for pid in (*st.boarded, *st.alighted))
-        out.append(OutputEvent(";".join(served) or "-", st.arrival_time, st.floor, st.floor,
+        out.append(OutputEvent(";".join(served) or "-", st.open_time, st.floor, st.floor,
                                names[st.car_id], "STOP", st.floor))
     return out
 

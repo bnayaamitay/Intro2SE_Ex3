@@ -33,6 +33,7 @@ class StopRecord:
     car_id: int
     floor: int
     arrival_time: float
+    open_time: float | None = None   # doors fully open (contract STOP time)
     boarded: list[int] = field(default_factory=list)
     alighted: list[int] = field(default_factory=list)
 
@@ -179,6 +180,8 @@ class Elevator:
                 self.park_target = None
                 self._set_phase(CarPhase.IDLE, now, INF)
         elif ph == CarPhase.DOOR_OPENING:
+            if self._current_stop is not None and self._current_stop.open_time is None:
+                self._current_stop.open_time = now
             dwell = self._exchange(self.plan[0], now, hooks)
             self._set_phase(CarPhase.DWELL, now, now + dwell)
         elif ph == CarPhase.DWELL:

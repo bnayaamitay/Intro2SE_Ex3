@@ -87,10 +87,10 @@ R0002,12.73,0,13
 
 The first four columns are the request; then the car, the event and the floor. Each request produces
 three rows: `ASSIGN` (at the call, at `src`), `PICKUP` (boarding, at `src`) and `DROPOFF` (arrival, at `dst`).
-In addition, every actual car stop (doors opening) gets one `STOP` row: `time_s` = arrival at the floor,
+In addition, every actual car stop (doors opening) gets one `STOP` row: `time_s` = the moment the doors open (the same instant as the `PICKUP`/`DROPOFF` rows there),
 `floor` = that floor (`src` and `dst` repeat it), `elevator_id` = the car, and `request_id` = the ids of
 the requests boarding or leaving there, joined by `;` (`-` if nobody). The number of `STOP` rows equals
-the `stops` total of `metrics.json`. `STOP` rows are ignored by the metric computation.
+the sum of `stops_per_car` in `metrics.json`. `STOP` rows are ignored by the metric computation.
 
 The request CSV column `dst` is the assignment's "target" floor (`target` in the code and the contract
 text); the output file keeps the column name `dst`.
