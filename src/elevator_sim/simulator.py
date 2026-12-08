@@ -55,7 +55,7 @@ class OutputEvent:
     src: int
     dst: int
     elevator_id: str
-    event: str              # ASSIGN | PICKUP | DROPOFF
+    event: str              # ASSIGN | PICKUP | DROPOFF (| STOP, added by io_formats)
     floor: int
 
 

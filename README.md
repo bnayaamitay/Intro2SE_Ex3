@@ -27,7 +27,7 @@ flowchart LR
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"   # Python ≥ 3.10, no runtime deps
 make native                                                  # build the C++ allocator for the PC
-make test                                                    # 105 tests (a few seconds)
+make test                                                    # run the whole test suite (a few seconds)
 
 .venv/bin/python -m elevator_sim gui                         # interactive simulator
 .venv/bin/python -m elevator_sim validate                    # check config/building.json against the contract
@@ -91,7 +91,7 @@ docs/                        design documents and results
 
 | # | Task | Where |
 |---|---|---|
-| 1 | Repository | this repo (`nissim` branch) |
+| 1 | Repository | this repo |
 | 2 | Optimization problem | [docs/01_problem_definition.md](docs/01_problem_definition.md) |
 | 3 | High-level design | [docs/02_high_level_design.md](docs/02_high_level_design.md) |
 | 4 | Low-level design (classes, methods) | [docs/03_low_level_design.md](docs/03_low_level_design.md) |

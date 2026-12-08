@@ -5,8 +5,17 @@ import json
 
 import pytest
 
-from elevator_sim.contract import (ContractConfig, ContractError, ElevatorState, Request, Response,
-                                   message_kind, parse_floors, validate_request, validate_response)
+from elevator_sim.contract import (
+    ContractConfig,
+    ContractError,
+    ElevatorState,
+    Request,
+    Response,
+    message_kind,
+    parse_floors,
+    validate_request,
+    validate_response,
+)
 
 from .conftest import ROOT, building, elevator
 

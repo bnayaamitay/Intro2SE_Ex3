@@ -21,8 +21,7 @@ from .config import DEFAULT_BUILDING, ConfigError, SimulationConfig
 from .contract import ContractConfig, ContractError, Request
 from .dispatch import create_allocator
 from .generator import PRESETS, RequestGenerator, with_preset
-from .io_formats import (metrics_from_output, read_output, read_requests, write_metrics, write_output,
-                         write_requests)
+from .io_formats import metrics_from_output, read_output, read_requests, write_metrics, write_output, write_requests
 from .simulator import Simulation
 
 

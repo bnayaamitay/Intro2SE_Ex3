@@ -1,7 +1,7 @@
 // Line protocol between the PC simulator and the dispatcher (ESP32 or host build).
 // Every contract message travels as ONE line of compact JSON exactly as defined in
 // contract/CONTRACT.md (the message type is recognised by its keys, as the contract
-// has no "type" field). See docs/06_protocol.md.
+// has no "type" field). See docs/06_protocol_and_esp32.md.
 //
 //   PING                                   -> PONG <name> <version>
 //   SETTINGS {project settings JSON}       -> OK SETTINGS          (optional, before config)

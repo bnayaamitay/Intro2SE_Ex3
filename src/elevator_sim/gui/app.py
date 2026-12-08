@@ -27,8 +27,7 @@ from ..model import Passenger, PassengerState
 from ..simulator import SimEvent, Simulation
 from .building_view import BuildingCanvas
 from .kiosk import Kiosk
-from .theme import (UI_ACCENT, UI_BG, UI_BORDER, UI_CARD, UI_GOOD, UI_MUTED, UI_PANEL, UI_TEXT, UI_WARN,
-                    car_color)
+from .theme import UI_ACCENT, UI_BG, UI_BORDER, UI_CARD, UI_GOOD, UI_MUTED, UI_PANEL, UI_TEXT, UI_WARN, car_color
 
 ALLOCATORS = {"Python twin (local)": "none", "ESP32 over WiFi": "tcp", "ESP32 host build": "subprocess"}
 TRAFFIC_OFF = "off"

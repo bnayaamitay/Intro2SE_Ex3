@@ -12,7 +12,14 @@
     R0001,5.10,0,7,E1,PICKUP,0
     R0001,22.22,0,7,E1,DROPOFF,7
 
-Rows are sorted by time; ties keep the order ASSIGN < PICKUP < DROPOFF and then
+A ``STOP`` row is added for every actual car stop (doors opening)::
+
+    R0001;R0004,22.22,7,7,E1,STOP,7
+
+Its ``request_id`` lists the requests boarding or leaving there (``;``-separated, ``-`` if
+none), ``src`` and ``dst`` repeat the floor.
+
+Rows are sorted by time; ties keep the order ASSIGN < PICKUP < DROPOFF < STOP and then
 request_id.  Request ids are zero-padded so text order equals numeric order.
 """
 
@@ -28,7 +35,7 @@ from .simulator import OutputEvent, SimulationResult
 
 REQUEST_HEADER = ["request_id", "time_s", "src", "dst"]
 OUTPUT_HEADER = ["request_id", "time_s", "src", "dst", "elevator_id", "event", "floor"]
-EVENT_ORDER = {"ASSIGN": 0, "PICKUP": 1, "DROPOFF": 2}
+EVENT_ORDER = {"ASSIGN": 0, "PICKUP": 1, "DROPOFF": 2, "STOP": 3}
 
 
 def write_requests(path: str | Path, requests: Iterable[Request]) -> None:
@@ -69,13 +76,25 @@ def output_rows(events: Sequence[OutputEvent]) -> list[OutputEvent]:
     return sorted(events, key=lambda e: (round(e.time_s, 6), EVENT_ORDER[e.event], e.request_id))
 
 
+def stop_events(result: SimulationResult) -> list[OutputEvent]:
+    """One ``STOP`` row per executed car stop, listing the requests served there."""
+    ids = {p.pid: p.request_id for p in result.passengers}
+    names = result.elevator_ids
+    out = []
+    for st in result.stops:
+        served = dict.fromkeys(ids[pid] for pid in (*st.boarded, *st.alighted))
+        out.append(OutputEvent(";".join(served) or "-", st.arrival_time, st.floor, st.floor,
+                               names[st.car_id], "STOP", st.floor))
+    return out
+
+
 def write_output(path: str | Path, result: SimulationResult) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(OUTPUT_HEADER)
-        for e in output_rows(result.events):
+        for e in output_rows([*result.events, *stop_events(result)]):
             w.writerow([e.request_id, f"{e.time_s:.2f}", e.src, e.dst, e.elevator_id, e.event, e.floor])
 
 
@@ -91,6 +110,8 @@ def metrics_from_output(rows: Sequence[dict[str, str]]) -> dict[str, float]:
     """Contract section 12 metrics computed from the file alone."""
     t: dict[str, dict[str, float]] = {}
     for r in rows:
+        if r["event"] == "STOP":
+            continue
         t.setdefault(r["request_id"], {})[r["event"]] = float(r["time_s"])
     done = [v for v in t.values() if {"ASSIGN", "PICKUP", "DROPOFF"} <= set(v)]
     if not done:

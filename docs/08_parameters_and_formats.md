@@ -87,6 +87,13 @@ R0002,12.73,0,13
 
 The first four columns are the request; then the car, the event and the floor. Each request produces
 three rows: `ASSIGN` (at the call, at `src`), `PICKUP` (boarding, at `src`) and `DROPOFF` (arrival, at `dst`).
+In addition, every actual car stop (doors opening) gets one `STOP` row: `time_s` = arrival at the floor,
+`floor` = that floor (`src` and `dst` repeat it), `elevator_id` = the car, and `request_id` = the ids of
+the requests boarding or leaving there, joined by `;` (`-` if nobody). The number of `STOP` rows equals
+the `stops` total of `metrics.json`. `STOP` rows are ignored by the metric computation.
+
+The request CSV column `dst` is the assignment's "target" floor (`target` in the code and the contract
+text); the output file keeps the column name `dst`.
 
 ```
 request_id,time_s,src,dst,elevator_id,event,floor
@@ -95,7 +102,7 @@ R0001,12.20,0,6,E1,PICKUP,0
 R0002,12.73,0,13,E2,ASSIGN,0
 ```
 
-Rows are sorted by time (ties: ASSIGN < PICKUP < DROPOFF, then id). A person left behind because of
+Rows are sorted by time (ties: ASSIGN < PICKUP < DROPOFF < STOP, then id). A person left behind because of
 the weight limit gets no PICKUP for the original id; their new call `<id>.r` gets its own three rows.
 `python -m elevator_sim score output.csv` computes the contract metrics (mean wait = PICKUP − ASSIGN,
 ride = DROPOFF − PICKUP, total = DROPOFF − ASSIGN) from the file alone.

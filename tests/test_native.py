@@ -12,10 +12,16 @@ from dataclasses import replace
 
 import pytest
 
-from elevator_sim.contract import ContractConfig, ElevatorState, Request
-from elevator_sim.dispatch import TwinAllocator, create_allocator
-from elevator_sim.dispatch.remote import (ProtocolError, RemoteAllocator, SubprocessTransport, TcpTransport,
-                                          dumps, settings_message)
+from elevator_sim.contract import ElevatorState, Request
+from elevator_sim.dispatch import create_allocator
+from elevator_sim.dispatch.remote import (
+    ProtocolError,
+    RemoteAllocator,
+    SubprocessTransport,
+    TcpTransport,
+    dumps,
+    settings_message,
+)
 from elevator_sim.generator import RequestGenerator, with_preset
 from elevator_sim.simulator import Simulation
 

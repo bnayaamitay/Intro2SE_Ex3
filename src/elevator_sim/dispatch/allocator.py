@@ -23,8 +23,7 @@ from dataclasses import replace
 from ..config import Settings, SimulationConfig
 from ..contract import ContractConfig, ElevatorState, Request, Response
 from ..model import CarPhase, PassengerState
-from .planner import (MODE_MARGINAL, MODE_SELFISH, MODE_WAIT_ONLY, TIE_EPS, PlannerParams,
-                      best_insertion, to_internal)
+from .planner import MODE_MARGINAL, MODE_SELFISH, MODE_WAIT_ONLY, TIE_EPS, PlannerParams, best_insertion, to_internal
 
 MODES = {"mci": MODE_MARGINAL, "greedy": MODE_SELFISH, "nearest": MODE_WAIT_ONLY,
          "round_robin": MODE_MARGINAL}

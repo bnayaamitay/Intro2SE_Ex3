@@ -1,18 +1,28 @@
 """Contract CSV files, the request generator, traffic analysis and parking."""
 
 import csv
+from pathlib import Path
 
 import pytest
 
-from elevator_sim.contract import ContractError, Request
-from elevator_sim.dispatch.traffic import ParkingPolicy, TrafficAnalyzer
+from elevator_sim.config import SimulationConfig
+from elevator_sim.contract import ContractError
 from elevator_sim.dispatch import TwinAllocator
+from elevator_sim.dispatch.traffic import ParkingPolicy, TrafficAnalyzer
 from elevator_sim.generator import PRESETS, RequestGenerator, with_preset
-from elevator_sim.io_formats import (OUTPUT_HEADER, REQUEST_HEADER, metrics_from_output, read_output,
-                                     read_requests, requests_from_output, write_output, write_requests)
+from elevator_sim.io_formats import (
+    OUTPUT_HEADER,
+    REQUEST_HEADER,
+    metrics_from_output,
+    read_output,
+    read_requests,
+    requests_from_output,
+    write_output,
+    write_requests,
+)
 from elevator_sim.simulator import Simulation
 
-from .conftest import building, elevator, make_cfg, reqs, run_sim
+from .conftest import building, elevator, make_cfg, run_sim
 
 
 # ----------------------------------------------------------------- CSV files
@@ -47,13 +57,28 @@ def test_output_csv_format_and_metrics(tmp_path, cfg_random):
     write_output(path, res)
     with path.open() as f:
         rows = list(csv.reader(f))
-    assert rows[0] == OUTPUT_HEADER and len(rows) == 1 + 3 * len(rq)
+    assert rows[0] == OUTPUT_HEADER and len(rows) == 1 + 3 * len(rq) + sum(r[5] == "STOP" for r in rows[1:])
     out = read_output(path)
     m = metrics_from_output(out)
     assert m["completed"] == len(rq)
     assert m["wait_avg"] == pytest.approx(res.metrics.wait.mean, abs=0.01)
     assert m["total_avg"] == pytest.approx(res.metrics.journey.mean, abs=0.01)
     assert requests_from_output(out) == rq          # anyone can recover the input
+    stops = [r for r in out if r["event"] == "STOP"]
+    assert len(stops) == sum(res.metrics.stops_per_car) == len(res.stops)
+    assert all(r["floor"] == r["src"] == r["dst"] and r["elevator_id"] for r in stops)
+    served = {i for r in stops for i in r["request_id"].split(";")}
+    assert {r.request_id for r in rq} <= served
+
+
+def test_stop_rows_on_reference_data(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    cfg = SimulationConfig.load(building=root / "config" / "building.json")
+    rq = read_requests(root / "data" / "requests.csv", cfg.floors)
+    _, res, _ = run_sim(cfg, rq)
+    write_output(tmp_path / "o.csv", res)
+    stops = [r for r in read_output(tmp_path / "o.csv") if r["event"] == "STOP"]
+    assert len(stops) == sum(res.metrics.stops_per_car) == 447
 
 
 # ----------------------------------------------------------------- generator

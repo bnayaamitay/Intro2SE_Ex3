@@ -25,8 +25,7 @@ from dataclasses import dataclass
 
 from ..model import CarPhase, PassengerState
 from . import sprites
-from .theme import (LANTERN_DOWN, LANTERN_UP, LED_OFF, car_color, daylight, hashed, mix, shade,
-                    sky_colors)
+from .theme import LANTERN_DOWN, LANTERN_UP, LED_OFF, car_color, daylight, hashed, mix, shade, sky_colors
 
 DAY_START_H = 7.0      # simulated t=0 is 07:00
 WALK_S = 5.0           # simulated seconds to walk from the kiosk to the shaft door

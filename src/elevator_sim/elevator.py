@@ -21,8 +21,7 @@ from typing import Protocol
 from .config import SimulationConfig
 from .contract import ElevatorState
 from .kinematics import EPS, MotionProfile
-from .model import (DOOR_PHASES, CarPhase, CarSnapshot, InsertionSpec, Passenger,
-                    PassengerState, Stop, apply_insertion)
+from .model import DOOR_PHASES, CarPhase, CarSnapshot, InsertionSpec, Passenger, PassengerState, Stop, apply_insertion
 from .sensors import SensorReading, SensorSuite
 
 INF = math.inf

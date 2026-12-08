@@ -285,7 +285,8 @@
           "enum": [
             "ASSIGN",
             "PICKUP",
-            "DROPOFF"
+            "DROPOFF",
+            "STOP"
           ]
         },
         "floor": {

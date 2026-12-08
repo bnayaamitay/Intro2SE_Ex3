@@ -97,7 +97,7 @@ class MotionProfile:
 
     # The phase list reproduces travel_time() piece by piece.
     def _build(self) -> None:
-        x, v, a, vmax = self.x0, self.v0, self.accel, self.vmax
+        x, v, a = self.x0, self.v0, self.accel
         dx = self.target - x
         if abs(v) > EPS:
             s = 1.0 if dx > 0 else -1.0

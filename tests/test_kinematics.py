@@ -4,8 +4,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from elevator_sim.kinematics import (MotionProfile, leg_directions, rest_to_rest_time,
-                                     stopping_position, travel_time)
+from elevator_sim.kinematics import MotionProfile, leg_directions, rest_to_rest_time, stopping_position, travel_time
 
 VMAX, ACC = 2.5, 1.0
 

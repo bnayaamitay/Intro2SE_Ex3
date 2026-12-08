@@ -1,6 +1,6 @@
 """Allocator that runs on the ESP32 (or its host build) and talks the class contract.
 
-Every contract message is sent as one line of compact JSON (``docs/06_protocol.md``):
+Every contract message is sent as one line of compact JSON (``docs/06_protocol_and_esp32.md``):
 the ``SimulationConfig`` once, then each ``Request`` (answered by a ``Response``) and
 each ``ElevatorState`` (no answer).  Two extra text commands exist outside the
 contract: ``PING`` and ``SETTINGS`` (project parameters such as the algorithm), and

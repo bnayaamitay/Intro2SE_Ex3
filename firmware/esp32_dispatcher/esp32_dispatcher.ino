@@ -1,7 +1,7 @@
 // ESP32 Smart Elevator Dispatcher
 // ---------------------------------
 // Receives the class-contract JSON messages (config, Request, ElevatorState) from the
-// PC simulator over WiFi (TCP, one JSON per line - see docs/06_protocol.md), keeps a
+// PC simulator over WiFi (TCP, one JSON per line - see docs/06_protocol_and_esp32.md), keeps a
 // digital twin of the building (src/twin.cpp) and answers every Request with a
 // Response chosen by Marginal-Cost Insertion (src/planner.cpp).
 // The same protocol is also available on the USB serial port (115200 baud).

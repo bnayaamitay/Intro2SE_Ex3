@@ -5,8 +5,8 @@ predictions, twin exactness, C++ ↔ Python equivalence and algorithm quality. E
 **deterministic** (fixed seeds).
 
 Run everything with `make test` (builds the C++ host binary, then runs `pytest`). `make coverage` adds a
-line-coverage report. Current result: **105 tests, 92% line coverage** of `src/elevator_sim`, a few
-seconds in total.
+line-coverage report. The suite runs in a few seconds; `make coverage` prints the current test count and line coverage of
+`src/elevator_sim`.
 
 ## Test pyramid
 
