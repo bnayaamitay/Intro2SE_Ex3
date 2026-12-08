@@ -1,0 +1,47 @@
+{
+  "algorithm": "mci@esp32",
+  "completed": true,
+  "requests": 48,
+  "delivered": 48,
+  "left_behind": 0,
+  "wait": {
+    "mean": 10.956859936282896,
+    "median": 11.138531903467566,
+    "p95": 24.544902105263475,
+    "max": 28.36867935701227
+  },
+  "ride": {
+    "mean": 21.86566698474407,
+    "median": 19.728558148252592,
+    "p95": 40.86686412769657,
+    "max": 47.79997694057508
+  },
+  "journey": {
+    "mean": 32.82252692102697,
+    "median": 29.50494473325101,
+    "p95": 57.20544114302834,
+    "max": 62.66554348470885
+  },
+  "total_journey_s": 1575.4812922092945,
+  "prediction_mae_s": 1.750253074381814,
+  "stops_per_car": [
+    15,
+    21,
+    21,
+    21
+  ],
+  "distance_per_car_floors": [
+    145.0,
+    283.545,
+    151.0,
+    131.0
+  ],
+  "end_time_s": 627.7980207924045,
+  "remote": {
+    "device": "PONG SmartElevatorESP32 2.0.0",
+    "round_trip_ms_avg": 0.013603228580905125,
+    "round_trip_ms_max": 0.027000001864507794,
+    "device_compute_us_avg": 4,
+    "twin_corrections": 84
+  }
+}
