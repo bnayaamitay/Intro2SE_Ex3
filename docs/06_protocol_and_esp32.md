@@ -83,7 +83,7 @@ the PC sends `SETTINGS` and the config again.
 | `secrets.example.h` | WiFi credentials template |
 | `../platformio.ini` | PlatformIO build (`pio run -t upload`) as an alternative to the Arduino IDE |
 
-Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 cars, 384 live passengers, 64 stops per plan,
+Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 cars, 384 live passengers in the twin (the planner world holds up to 512), 64 stops per plan,
 128 floors). Floating-point operations are written in the same order as in Python and compiled with
 `-ffp-contract=off`, so both twins stay bit-for-bit equal.
 
@@ -96,6 +96,6 @@ Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 c
 ### Memory and timing budget
 * Static RAM: twin + planner world ≈ 75 KB, JSON node pool ≈ 30 KB, two 12 KB line buffers.
   That fits in the ESP32's ~320 KB DRAM next to the WiFi stack.
-* Work per call: `O(K·n³)` with `n` ≈ 5–15 stops. On the PC host build a decision takes 3–20 µs.
-  ESP32 doubles are software-emulated, so expect roughly 1–20 ms per decision, far below what a person
+* Work per call: `O(K·n³)` with `n` ≈ 5–15 stops. On the PC host build a decision takes 3–20 µs (measured).
+  ESP32 doubles are software-emulated, so we estimate roughly 1–20 ms per decision (not measured on a board), far below what a person
   at a kiosk notices.

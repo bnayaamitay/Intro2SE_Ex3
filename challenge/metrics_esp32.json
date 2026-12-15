@@ -1,5 +1,5 @@
 {
-  "algorithm": "mci@esp32",
+  "algorithm": "mci@host-firmware",
   "completed": true,
   "requests": 48,
   "delivered": 48,
@@ -37,11 +37,14 @@
     131.0
   ],
   "end_time_s": 627.7980207924045,
+  "door_obstructions": 0,
+  "sensor_alarms": {},
+  "twin_corrections": 84,
   "remote": {
+    "target": "host build",
     "device": "PONG SmartElevatorESP32 2.0.0",
-    "round_trip_ms_avg": 0.013603228580905125,
-    "round_trip_ms_max": 0.027000001864507794,
-    "device_compute_us_avg": 4,
-    "twin_corrections": 84
+    "round_trip_ms_avg": 0.03890375000281665,
+    "round_trip_ms_max": 0.08611999999175168,
+    "device_compute_us_avg": 5
   }
 }

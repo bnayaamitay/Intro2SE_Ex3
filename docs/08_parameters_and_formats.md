@@ -87,10 +87,14 @@ R0002,12.73,0,13
 
 The first four columns are the request; then the car, the event and the floor. Each request produces
 three rows: `ASSIGN` (at the call, at `src`), `PICKUP` (boarding, at `src`) and `DROPOFF` (arrival, at `dst`).
-In addition, every actual car stop (doors opening) gets one `STOP` row: `time_s` = the moment the doors finish opening; a `PICKUP`/`DROPOFF` at that stop happens at that time or later during the same dwell (late boarders), never after the doors close and never at another floor,
+In addition, every door-open exchange of a car stop gets one `STOP` row: `time_s` = the moment the people
+in that row boarded or left (the moment the doors finish opening, or a later moment in the same dwell for
+a passenger whose call arrived while the doors were already open: a late boarder gets a `STOP` row of their own),
 `floor` = that floor (`src` and `dst` repeat it), `elevator_id` = the car, and `request_id` = the ids of
-the requests boarding or leaving there, joined by `;` (`-` if nobody). The number of `STOP` rows equals
-the sum of `stops_per_car` in `metrics.json`. `STOP` rows are ignored by the metric computation.
+the requests boarding or leaving there, joined by `;` (`-` if nobody). Two invariants hold (tested):
+every `PICKUP`/`DROPOFF` has a `STOP` row with the same car, floor and time, and no `STOP` row lists a
+request before its `ASSIGN` time. There is at least one `STOP` row per car stop, so their number is at
+least the sum of `stops_per_car` in `metrics.json`. `STOP` rows are ignored by the metric computation.
 
 The request CSV column `dst` is the assignment's "target" floor (`target` in the code and the contract
 text); the output file keeps the column name `dst`.
@@ -109,4 +113,8 @@ ride = DROPOFF − PICKUP, total = DROPOFF − ASSIGN) from the file alone.
 
 `output/metrics.json` summarises the run: mean, median, p95 and max of wait, ride and journey; total
 journey time (the objective); people left behind; prediction error; stops and distance per car; twin
-corrections; and, for ESP32 runs, the round trip and on-device compute time.
+corrections (`twin_corrections`, top level for every run); `door_obstructions` and `sensor_alarms` (alarm
+name -> count; `OVERLOAD`, `VIBRATION`, `DOOR_OBSTRUCTED`, sampled in the cruise and at each door closing);
+and, for runs through the C++ core, a `remote` block with the round trip and on-device compute time.
+`remote.target` says what answered: `host build` (the firmware core compiled for the PC, over a pipe or
+loopback TCP; the algorithm is then labelled `<alg>@host-firmware`) or `esp32 board`.

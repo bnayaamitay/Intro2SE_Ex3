@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import statistics
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Sequence
 
 from .model import Passenger, PassengerState
@@ -41,6 +41,8 @@ class Metrics:
     stops_per_car: tuple[int, ...]
     distance_per_car_floors: tuple[float, ...]
     end_time_s: float
+    door_obstructions: int = 0
+    sensor_alarms: dict[str, int] = field(default_factory=dict)   # alarm name -> count
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -71,4 +73,14 @@ def compute_metrics(passengers: Sequence[Passenger], elevators: Sequence["Elevat
         stops_per_car=tuple(e.stops_made for e in elevators),
         distance_per_car_floors=tuple(round(e.odometer, 3) for e in elevators),
         end_time_s=end_time,
+        door_obstructions=sum(e.sensors.obstructions for e in elevators),
+        sensor_alarms=_sum_counts(e.sensors.alarm_counts for e in elevators),
     )
+
+
+def _sum_counts(counts) -> dict[str, int]:
+    total: dict[str, int] = {}
+    for c in counts:
+        for name, n in c.items():
+            total[name] = total.get(name, 0) + n
+    return dict(sorted(total.items()))

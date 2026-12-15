@@ -10,7 +10,7 @@ wins, and the passenger is told the car's id (E1, E2, …) immediately.
 
 Because the cost includes the **delay imposed on passengers already assigned**, MCI avoids the classic
 failure of "nearest car" and greedy methods. Those methods keep adding stops to one car and starve the
-people already riding it: in our runs greedy reached waits of 600+ s, while MCI stayed below about 100 s.
+people already riding it: in our benchmark greedy's worst wait reached about 206 s (up-peak, mean of 5 seeds), while MCI's worst stayed below about 78 s.
 
 ## Pseudocode
 
@@ -49,7 +49,7 @@ served cannot be preceded by a new stop.
 
 With `n` stops in a plan there are `O(n²)` candidates per car, each evaluated in `O(n + riders)`, so
 `O(K·n³)` per call. In practice `n` ≤ ~15: Python needs about 0.1–5 ms per call. On the PC host build
-the C++ core takes a few microseconds; on the ESP32 it is still far below human-noticeable latency.
+the C++ core takes a few microseconds; on the ESP32 we expect it to stay far below human-noticeable latency (an estimate: no board was measured).
 
 ## Built-in features
 

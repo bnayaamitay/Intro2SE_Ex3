@@ -37,5 +37,7 @@
     118.0
   ],
   "end_time_s": 632.5108314519009,
+  "door_obstructions": 0,
+  "sensor_alarms": {},
   "twin_corrections": 65
 }

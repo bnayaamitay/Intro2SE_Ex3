@@ -66,7 +66,8 @@ def test_output_csv_format_and_metrics(tmp_path, cfg_random):
     assert m["total_avg"] == pytest.approx(res.metrics.journey.mean, abs=0.01)
     assert requests_from_output(out) == rq          # anyone can recover the input
     stops = [r for r in out if r["event"] == "STOP"]
-    assert len(stops) == sum(res.metrics.stops_per_car) == len(res.stops)
+    assert sum(res.metrics.stops_per_car) == len(res.stops)
+    assert len(stops) == sum(len(st.exchanges) for st in res.stops) >= len(res.stops)
     assert all(r["floor"] == r["src"] == r["dst"] and r["elevator_id"] for r in stops)
     served = {i for r in stops for i in r["request_id"].split(";")}
     assert {r.request_id for r in rq} <= served
@@ -79,7 +80,8 @@ def test_stop_rows_on_reference_data(tmp_path):
     _, res, _ = run_sim(cfg, rq)
     write_output(tmp_path / "o.csv", res)
     stops = [r for r in read_output(tmp_path / "o.csv") if r["event"] == "STOP"]
-    assert len(stops) == sum(res.metrics.stops_per_car) == 447
+    assert sum(res.metrics.stops_per_car) == len(res.stops) == 447
+    assert len(stops) >= 447
 
 
 # ----------------------------------------------------------------- generator
@@ -169,14 +171,30 @@ def test_stop_time_is_door_open_instant(tmp_path):
     for r in rows:
         if r["event"] == "STOP":
             stops_by_car.setdefault(r["elevator_id"], []).append((float(r["time_s"]), r["floor"]))
-    exact = 0
+    stop_keys = {(r["elevator_id"], r["floor"], r["time_s"]) for r in rows if r["event"] == "STOP"}
     for e in events:
-        t = float(e["time_s"])
-        # the car's latest stop at or before the event must be at the event's floor (same dwell)
-        prior = [s for s in stops_by_car[e["elevator_id"]] if s[0] <= t]
-        assert prior and max(prior, key=lambda s: s[0])[1] == e["floor"]
-        exact += any(s == (t, e["floor"]) for s in prior)
-    assert exact >= 0.9 * len(events)    # most events share the STOP time; a few are late boarders
+        assert (e["elevator_id"], e["floor"], e["time_s"]) in stop_keys
+
+
+def test_output_self_consistent(tmp_path):
+    """Every PICKUP/DROPOFF has a STOP row (same car, floor, time); no STOP precedes its ASSIGN."""
+    root = Path(__file__).resolve().parents[1]
+    cfg = SimulationConfig.load(building=root / "config" / "building.json")
+    rq = read_requests(root / "data" / "requests.csv", cfg.floors)
+    _, res, _ = run_sim(cfg, rq)
+    write_output(tmp_path / "o.csv", res)
+    rows = read_output(tmp_path / "o.csv")
+    assigned = {r["request_id"]: float(r["time_s"]) for r in rows if r["event"] == "ASSIGN"}
+    stop_keys = set()
+    for r in rows:
+        if r["event"] == "STOP":
+            stop_keys.add((r["elevator_id"], r["floor"], r["time_s"]))
+            for rid in r["request_id"].split(";"):
+                assert rid == "-" or assigned[rid] <= float(r["time_s"])
+    moves = [r for r in rows if r["event"] in ("PICKUP", "DROPOFF")]
+    assert moves
+    for e in moves:
+        assert (e["elevator_id"], e["floor"], e["time_s"]) in stop_keys
 
 
 def test_stop_rows_validate_against_schema(tmp_path):

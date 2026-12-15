@@ -48,12 +48,40 @@ against 38–91 s for the baselines.
 6. **The embedded implementation is equivalent.** The C++ twin and planner on the ESP32 make
    **identical decisions, produce identical output files and apply identical corrections** as Python,
    on the default building and on a building with basements, floor subsets and mixed cars, with and
-   without random boarding. Every simulation result above therefore also holds for the microcontroller.
-   On the PC host build a decision takes a few microseconds.
+   without random boarding. The simulation results above therefore carry over to the firmware core,
+   which is the same code the board runs. This is shown on the PC host build, not on a physical board.
+   On the host build a decision takes a few microseconds.
+
+## Four-elevator challenge (another team's building)
+
+We also ran the building and morning request list we were given in [`challenge/`](../challenge/)
+(`four-elevators.config.json`, `requests.morning.csv`, 48 requests). One run per algorithm, metrics in
+`challenge/metrics_<name>.json`, contract output in `challenge/output_<name>.csv`; all 48 requests were
+delivered by every algorithm. To reproduce: `python -m elevator_sim -b challenge/four-elevators.config.json
+simulate -r challenge/requests.morning.csv -a <mci|greedy|nearest|round_robin> [--no-parking]`.
+
+| Algorithm | Wait avg | Wait p95 | Wait max | Journey avg | Journey p95 | Total journey (s) | Stops | Distance (floors) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| MCI + parking (ours) | 11.0 | 24.5 | 28.4 | 32.8 | 57.2 | 1575 | 78 | 711 |
+| MCI, no parking | 10.6 | 24.2 | 26.6 | **32.1** | **51.0** | **1540** | 77 | 546 |
+| Round robin | 15.6 | 36.5 | 60.5 | 36.9 | 60.9 | 1772 | 88 | 747 |
+| Nearest car | 10.2 | 24.5 | 32.8 | 40.3 | 77.6 | 1935 | 74 | 539 |
+| Greedy | **9.6** | 38.0 | 55.1 | 35.0 | 76.0 | 1682 | 78 | 549 |
+
+* MCI without parking is the best on total journey time: 13% below round robin, 8% below greedy and 20%
+  below nearest car. With parking MCI is still 11%, 6% and 19% below them.
+* On this short morning list **parking costs 2.3%** (1575 s against 1540 s) and 30% more travel (711 against 546
+  floors): with only 48 calls the learned pattern is thin, so parked cars are often in the wrong place.
+  This matches the lunch, inter-floor and heavy rows above. A single run is an anecdote, not a benchmark.
+* Greedy and nearest car have a mean wait as low as MCI's or lower, but their journeys are longer and their
+  95th-percentile waits (38.0 s for greedy) are worse: they favour the new passenger over those already assigned.
+* `challenge/metrics_esp32.json` (`mci@host-firmware`) is the host build of the firmware core. It makes the same
+  decisions as Python (identical metrics and 84 twin corrections, like Python). Its round trip of about 0.04 ms is
+  a pipe to a local process, **not** a WiFi link to a board. The real-board command is in `05_testing_strategy.md`.
 
 ## Limitations and next steps
 
-* **Hardware validation.** The firmware is verified through the host build and a TCP bridge. The
+* **Hardware validation.** The firmware core is verified through the host build, a pipe and a local TCP bridge, never on a physical board. The
   real-board steps (flashing, latency over WiFi) are documented in `05_testing_strategy.md` §"On the
   real ESP32" and still need to be performed with the physical board.
 * **Other teams' buildings.** If a building orders stops very differently, the twin is corrected at every

@@ -12,7 +12,10 @@
     R0001,5.10,0,7,E1,PICKUP,0
     R0001,22.22,0,7,E1,DROPOFF,7
 
-A ``STOP`` row is added for every actual car stop (doors opening)::
+A ``STOP`` row is added for every door-open exchange of a car stop.  Passengers who board
+after the doors finished opening (a call made during the dwell) get their own ``STOP`` row
+at their boarding time, so every PICKUP/DROPOFF matches a STOP row (same car, floor, time)
+and no STOP row names a request before its ASSIGN::
 
     R0001;R0004,22.22,7,7,E1,STOP,7
 
@@ -77,14 +80,15 @@ def output_rows(events: Sequence[OutputEvent]) -> list[OutputEvent]:
 
 
 def stop_events(result: SimulationResult) -> list[OutputEvent]:
-    """One ``STOP`` row per executed car stop, listing the requests served there."""
+    """One ``STOP`` row per door-open exchange, listing the requests served in it."""
     ids = {p.pid: p.request_id for p in result.passengers}
     names = result.elevator_ids
     out = []
     for st in result.stops:
-        served = dict.fromkeys(ids[pid] for pid in (*st.boarded, *st.alighted))
-        out.append(OutputEvent(";".join(served) or "-", st.open_time, st.floor, st.floor,
-                               names[st.car_id], "STOP", st.floor))
+        for t, boarded, alighted in st.exchanges:
+            served = dict.fromkeys(ids[pid] for pid in (*boarded, *alighted))
+            out.append(OutputEvent(";".join(served) or "-", t, st.floor, st.floor,
+                                   names[st.car_id], "STOP", st.floor))
     return out
 
 

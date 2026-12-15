@@ -8,7 +8,7 @@ An end-to-end **destination-dispatch** elevator system that follows the **class 
 * an online allocation algorithm, **Marginal-Cost Insertion (MCI)**, that minimises total journey time (call → arrival)
 * a **digital twin** of the building inside the allocator, kept in sync from the contract's `ElevatorState` reports
 * an exact, event-driven **building simulator** with an animated, realistic **GUI and destination kiosk**
-* the same allocator in portable C++ running on an **ESP32**, which the PC simulator talks to over **WiFi** using the contract messages
+* the same allocator in portable C++, built to run on an **ESP32** that the PC simulator talks to over **WiFi** using the contract messages (verified here on the PC host build of the firmware core; see docs/07)
 
 ```mermaid
 flowchart LR
@@ -25,7 +25,7 @@ flowchart LR
 ## Quick start
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"   # Python ≥ 3.10, no runtime deps
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"   # Python >= 3.10 (pyproject requires-python), no runtime deps
 make native                                                  # build the C++ allocator for the PC
 make test                                                    # run the whole test suite (a few seconds)
 
@@ -34,9 +34,10 @@ make test                                                    # run the whole tes
 .venv/bin/python -m elevator_sim generate                    # → data/requests.csv (contract format)
 .venv/bin/python -m elevator_sim simulate -r data/requests.csv          # → output/output.csv + metrics.json
 .venv/bin/python -m elevator_sim simulate -r data/requests.csv -t subprocess   # decisions by the C++ build
-.venv/bin/python -m elevator_sim simulate -r data/requests.csv -t tcp --host 192.168.4.1   # by the ESP32
+.venv/bin/python -m elevator_sim simulate -r data/requests.csv -t tcp --host 192.168.4.1   # by the real ESP32 board (needs the board)
 .venv/bin/python -m elevator_sim score output/output.csv     # contract metrics of any team's output
-.venv/bin/python -m elevator_sim benchmark                   # → docs/benchmark_results.md
+.venv/bin/python -m elevator_sim benchmark                   # → docs/benchmark_results.md (or: python tools/benchmark.py)
+.venv/bin/python -m elevator_sim -b challenge/four-elevators.config.json simulate -r challenge/requests.morning.csv   # challenge run
 ```
 
 Use another team's building with `-b their_building.json` (any command).
@@ -66,6 +67,9 @@ contract/                    the class contract: CONTRACT.md, JSON schema, examp
 config/building.json         our building in contract format (seed, floors, elevators)  (Task 6)
 config/settings.json         project settings the contract does not cover (traffic, weights, GUI, ESP32)
 data/requests.csv            example request list in contract format                    (Task 7)
+challenge/                   four-elevator challenge: building, morning requests, output_*.csv and
+                             metrics_*.json per algorithm (metrics_esp32.json = host build of the firmware core)
+tools/benchmark.py           script wrapper for `elevator_sim benchmark` (writes docs/benchmark_results.md)
 src/elevator_sim/
   contract.py                contract types, parsing and the 8 validation rules
   config.py                  SimulationConfig = contract + settings
@@ -102,7 +106,7 @@ docs/                        design documents and results
 | 9 | Testing strategy | [docs/05_testing_strategy.md](docs/05_testing_strategy.md), `tests/` |
 | 10 | Output format | `io_formats.py`, [docs/08_parameters_and_formats.md](docs/08_parameters_and_formats.md) |
 | 11 | ESP32 implementation over WiFi | `firmware/`, [docs/06_protocol_and_esp32.md](docs/06_protocol_and_esp32.md) |
-| 12 | Conclusions | [docs/07_results.md](docs/07_results.md), [docs/benchmark_results.md](docs/benchmark_results.md) |
+| 12 | Conclusions | [docs/07_results.md](docs/07_results.md) (incl. the four-elevator challenge), [docs/benchmark_results.md](docs/benchmark_results.md), [challenge/](challenge/) |
 
 ## License
 

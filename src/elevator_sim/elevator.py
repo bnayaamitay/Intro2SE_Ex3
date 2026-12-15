@@ -36,6 +36,8 @@ class StopRecord:
     open_time: float | None = None   # doors fully open (contract STOP time)
     boarded: list[int] = field(default_factory=list)
     alighted: list[int] = field(default_factory=list)
+    # (time, boarded, alighted) per door-open exchange; later entries are late boarders
+    exchanges: list[tuple[float, list[int], list[int]]] = field(default_factory=list)
 
 
 class CarHooks(Protocol):
@@ -185,8 +187,10 @@ class Elevator:
             dwell = self._exchange(self.plan[0], now, hooks)
             self._set_phase(CarPhase.DWELL, now, now + dwell)
         elif ph == CarPhase.DWELL:
-            extra = self.obstruction_delay if self.sensors.door_obstructed() else 0.0
+            obstructed = self.sensors.door_obstructed()
+            extra = self.obstruction_delay if obstructed else 0.0
             self._set_phase(CarPhase.DOOR_CLOSING, now, now + self.t_close + extra)
+            self.sensors.sample_alarms(now, float(self.floor), 0.0, self.load_kg, "closing")
         elif ph == CarPhase.DOOR_CLOSING:
             self.plan.pop(0)
             if self._current_stop is not None:
@@ -221,6 +225,8 @@ class Elevator:
         self.profile = MotionProfile(x, v, float(floor), self.vmax, self.accel)
         self.profile_start = now
         self._set_phase(CarPhase.MOVING, now, now + self.profile.duration)
+        mid_x, mid_v = self.profile.state_at(self.profile.duration / 2)   # cruise: vibration check
+        self.sensors.sample_alarms(now + self.profile.duration / 2, mid_x, mid_v, self.load_kg, "closed")
 
     def _finish_motion(self, now: float) -> None:
         assert self.profile is not None
@@ -231,6 +237,10 @@ class Elevator:
     def _exchange(self, stop: Stop, now: float, hooks: CarHooks) -> float:
         """Alight then board the people listed on ``stop``; return the time it takes."""
         rec = self._current_stop
+        if rec is not None and not rec.exchanges:
+            rec.exchanges.append((now, [], []))
+        elif rec is not None and now > rec.exchanges[-1][0] + EPS and (stop.pickups or stop.dropoffs):
+            rec.exchanges.append((now, [], []))   # late boarders get their own STOP row
         busy = 0.0
         for pid in stop.dropoffs:
             p = self.onboard.pop(pid)
@@ -238,6 +248,7 @@ class Elevator:
             busy += p.board_s
             if rec is not None:
                 rec.alighted.append(pid)
+                rec.exchanges[-1][2].append(pid)
             hooks.on_alight(p, self, now)
         for pid in stop.pickups:
             p = hooks.passenger(pid)
@@ -250,6 +261,7 @@ class Elevator:
             self.onboard[pid] = p
             if rec is not None:
                 rec.boarded.append(pid)
+                rec.exchanges[-1][1].append(pid)
             hooks.on_board(p, self, now)
         stop.dropoffs.clear()
         stop.pickups.clear()

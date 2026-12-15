@@ -47,21 +47,30 @@ def cmd_generate(args) -> int:
     return 0
 
 
+def _remote_target(cfg: SimulationConfig, args) -> str:
+    """Say what really answered: the host build of the firmware core, or a board over WiFi."""
+    if (args.transport or cfg.remote.transport) == "subprocess" or cfg.remote.host in ("127.0.0.1", "localhost", "::1"):
+        return "host build"
+    return "esp32 board"
+
+
 def cmd_simulate(args) -> int:
     cfg = _load_cfg(args)
     reqs = read_requests(args.requests, cfg.floors) if args.requests else RequestGenerator(cfg).generate()
     allocator = create_allocator(cfg, args.algorithm, args.transport)
     try:
         result = Simulation(cfg, allocator, reqs).run()
-        extra = {}
+        extra = {"twin_corrections": getattr(allocator, "corrections", 0)}
         if hasattr(allocator, "latencies_ms") and allocator.latencies_ms:
             lat = allocator.latencies_ms
             st = allocator.stats()
-            extra = {"remote": {"device": allocator.device, "round_trip_ms_avg": sum(lat) / len(lat),
-                                "round_trip_ms_max": max(lat), "device_compute_us_avg": st["avg_us"],
-                                "twin_corrections": st["corrections"]}}
-        else:
-            extra = {"twin_corrections": getattr(allocator, "corrections", 0)}
+            extra["twin_corrections"] = st["corrections"]
+            target = _remote_target(cfg, args)
+            if target == "host build":
+                extra["algorithm"] = f"{allocator.algorithm}@host-firmware"
+            extra["remote"] = {"target": target, "device": allocator.device,
+                               "round_trip_ms_avg": sum(lat) / len(lat),
+                               "round_trip_ms_max": max(lat), "device_compute_us_avg": st["avg_us"]}
     finally:
         allocator.close()
     out = args.out or cfg.output.output_csv
@@ -71,7 +80,7 @@ def cmd_simulate(args) -> int:
     print(f"[{result.algorithm}] {result.metrics.summary()}")
     if "remote" in extra:
         r = extra["remote"]
-        print(f"remote: {r['device']} | round-trip avg {r['round_trip_ms_avg']:.2f} ms, "
+        print(f"remote: {r['target']} ({r['device']}) | round-trip avg {r['round_trip_ms_avg']:.2f} ms, "
               f"max {r['round_trip_ms_max']:.2f} ms | on-device compute {r['device_compute_us_avg']} us")
     print(f"output  -> {out}\nmetrics -> {metrics}")
     return 0 if result.completed else 2
