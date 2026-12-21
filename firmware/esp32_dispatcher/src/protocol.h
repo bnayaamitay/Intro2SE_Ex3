@@ -45,4 +45,10 @@ class ProtocolHandler {
   uint32_t max_us_ = 0;
 };
 
+// Static RAM budget. The ESP32 DRAM segment holds ~125 KB of static data in total and the
+// WiFi stack already uses most of it, so the handler (the only large object) is capped.
+// Pointers are 8 bytes on the 64-bit host and 4 on the ESP32, so the host bound is looser.
+static_assert(sizeof(ProtocolHandler) <= 60 * 1024, "ProtocolHandler outgrew the ESP32 static RAM budget");
+static_assert(sizeof(World) <= 12 * 1024, "planner World outgrew its budget");
+
 }  // namespace sed

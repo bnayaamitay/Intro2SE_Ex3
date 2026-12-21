@@ -91,6 +91,31 @@ def test_request_errors_after_config(dev):
     assert "errors=4" in dev.request("STATS")
 
 
+def test_sixteen_car_config_fits_device_buffers(dev):
+    doc = building(elevators=[elevator(f"E{i:02d}", list(range(12, 24)), 12) for i in range(16)],
+                   floors={"min": 0, "max": 23})
+    assert len(dumps(doc)) < 6144   # firmware line buffer (esp32_dispatcher.ino LINE_BUF_SIZE)
+    assert _config_reply(dev, doc) == "OK CONFIG"
+
+
+def test_config_too_many_json_nodes_fails_cleanly(dev):
+    doc = building(elevators=[elevator(f"E{i:02d}", list(range(60))) for i in range(16)])
+    assert _config_reply(dev, doc) == "ERR too many JSON nodes"
+    assert dev.request("PING").startswith("PONG")
+
+
+def test_passenger_table_overflow_is_refused_not_corrupted(dev):
+    cars = [elevator(f"E{i:02d}", persons=200, weight=20000) for i in range(16)]
+    assert _config_reply(dev, building(elevators=cars)) == "OK CONFIG"
+    replies = [dev.request(dumps({"request_id": f"R{i}", "time_s": 0.0, "src": i % 3, "dst": 5 + i % 14}))
+               for i in range(150)]
+    ok = [r for r in replies if r.startswith("{")]
+    refused = [r for r in replies if r.startswith("ERR capacity full")]
+    assert len(ok) == 128 and len(refused) == 22
+    assert dev.request("PING").startswith("PONG")
+    assert "errors=22" in dev.request("STATS")
+
+
 def test_remote_allocator_rejects_bad_device(native_binary, cfg):
     class Liar(SubprocessTransport):
         def request(self, line):

@@ -23,7 +23,7 @@ struct JNode {
 
 class Json {
  public:
-  static const int MAX_NODES = 768;   // ~32 KB
+  static const int MAX_NODES = 512;   // 16 KB: a 16-car config with explicit floor lists
   // Parse `text`; returns root index or -1 (see error()).
   int parse(const char* text);
   const char* error() const { return err_; }

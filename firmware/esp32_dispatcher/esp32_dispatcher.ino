@@ -32,14 +32,15 @@
 #define LED_PIN 2
 #endif
 
-static const size_t LINE_BUF_SIZE = 12288;   // a contract config line for 16 cars fits (not LINE_MAX: newer ESP32 toolchains define that macro in limits.h)
+// One shared input line buffer (TCP client or, when none is connected, USB serial).
+// A compact contract config line for 16 cars is ~4-5 KB. Not named LINE_MAX: newer
+// ESP32 toolchains define that macro in limits.h.
+static const size_t LINE_BUF_SIZE = 6144;
 static char lineBuf[LINE_BUF_SIZE];
 static size_t lineLen = 0;
-static char serialBuf[LINE_BUF_SIZE];
-static size_t serialLen = 0;
 static char reply[256];
 
-static sed::ProtocolHandler handler;  // twin + planner + JSON pool: ~110 KB static, no heap
+static sed::ProtocolHandler handler;  // twin + planner + JSON pool: ~52 KB static (see docs/06), no heap
 WiFiServer server(TCP_PORT);
 WiFiClient client;
 
@@ -113,8 +114,11 @@ void loop() {
       Serial.printf("[tcp] client %s connected\n", client.remoteIP().toString().c_str());
     }
   }
-  if (client && client.connected()) pump(client, client, lineBuf, lineLen);
-  pump(Serial, Serial, serialBuf, serialLen);
+  static bool lastUseClient = false;   // which source owns lineBuf
+  bool useClient = client && client.connected();
+  if (useClient != lastUseClient) { lineLen = 0; lastUseClient = useClient; }  // source switched: drop partial line
+  if (useClient) pump(client, client, lineBuf, lineLen);
+  else pump(Serial, Serial, lineBuf, lineLen);
 
   static uint32_t lastReport = 0;
   if (millis() - lastReport > 10000) {

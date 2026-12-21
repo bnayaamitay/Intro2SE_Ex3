@@ -10,9 +10,9 @@
 namespace sed {
 
 constexpr int MAX_CARS = 16;
-constexpr int MAX_PAX = 512;
-constexpr int MAX_STOPS_TOTAL = 512;
-constexpr int MAX_REFS = 2048;
+constexpr int MAX_PAX = 128;
+constexpr int MAX_STOPS_TOTAL = 256;
+constexpr int MAX_REFS = 3 * MAX_PAX;   // <= pickup + dropoff + onboard ref per passenger
 constexpr int MAX_PLAN = 64;      // stops in one car's plan
 constexpr int MAX_FLOORS = 128;   // floor span supported (min..min+127)
 

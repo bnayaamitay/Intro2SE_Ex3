@@ -248,7 +248,8 @@ bool ProtocolHandler::handle(const char* line, char* out, size_t n, uint32_t (*m
     uint32_t us = micros_now() - t0;
     if (car < 0) {
       errors_++;
-      snprintf(out, n, "ERR no elevator serves %d->%d", src, dst);
+      if (twin_.full()) snprintf(out, n, "ERR capacity full (%d passengers)", TW_MAX_PAX);
+      else snprintf(out, n, "ERR no elevator serves %d->%d", src, dst);
       return true;
     }
     requests_++;

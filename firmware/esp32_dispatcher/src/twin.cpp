@@ -93,13 +93,24 @@ int Twin::newStop(int floor) {
     if (!stopUsed_[s]) { stopUsed_[s] = true; stopFloor_[s] = floor; return s; }
   return -1;
 }
+int Twin::freeStops() const {
+  int n = 0;
+  for (int s = 0; s < TW_MAX_STOPS; s++) n += !stopUsed_[s];
+  return n;
+}
 void Twin::freeStop(int s) { if (s >= 0) stopUsed_[s] = false; }
 
-int Twin::registerPax(double t, int src, int dst) {   // Simulation.register
-  int slot = -1;
+int Twin::freePaxSlot() const {
   for (int i = 0; i < TW_MAX_PAX; i++)
-    if (pax_[i].state == P_FREE || pax_[i].state == P_DELIVERED || pax_[i].state == P_LEFT) { slot = i; break; }
-  if (slot < 0) return -1;
+    if (pax_[i].state == P_FREE || pax_[i].state == P_DELIVERED || pax_[i].state == P_LEFT) return i;
+  return -1;
+}
+
+bool Twin::full() const { return freePaxSlot() < 0 || freeStops() < 2; }
+
+int Twin::registerPax(double t, int src, int dst) {   // Simulation.register
+  if (full()) return -1;   // table full: the request is refused, nothing is overwritten
+  int slot = freePaxSlot();
   TPax& p = pax_[slot];
   p = TPax();
   p.state = P_WAITING; p.pid = nextPid_++; p.treq = t; p.src = src; p.dst = dst;
@@ -389,12 +400,12 @@ int Twin::onRequest(const char* rid, double t, int src, int dst) {   // TwinAllo
     int eligible[MAX_CARS], ne = 0;
     for (int i = 0; i < ncars; i++)
       if (params[i].serves(src) && params[i].serves(dst)) eligible[ne++] = i;
-    if (ne == 0) return -1;
+    if (ne == 0) { pax_[ps].state = P_LEFT; return -1; }   // release the slot of a refused request
     only = eligible[rr_ % ne];
     rr_++;
   }
   Result r = dispatch(world_, params, worldIdx_[ps], settings.mode, only);
-  if (!r.ok) return -1;
+  if (!r.ok) { pax_[ps].state = P_LEFT; return -1; }
   admit(ps, r.car);
   return r.car;
 }
@@ -489,8 +500,14 @@ bool Twin::reorder(int ci, const int* q, int nq) {   // allocator._reorder
   for (int j = 0; j < nq && nn < MAX_PLAN; j++) {
     int found = -1;
     for (int k = 0; k < nold; k++) if (!used[k] && stopFloor_[old[k]] == q[j]) { found = k; break; }
-    if (found < 0) fresh[nn++] = newStop(q[j]);
-    else { used[found] = true; fresh[nn++] = old[found]; }
+    if (found < 0) {
+      int s = newStop(q[j]);
+      if (s < 0) break;   // stop table full: keep the part of the queue that fits
+      fresh[nn++] = s;
+    } else {
+      used[found] = true;
+      fresh[nn++] = old[found];
+    }
   }
   int list[TW_MAX_PAX];
   for (int k = 0; k < nold; k++) {
@@ -553,6 +570,7 @@ void Twin::sanitize(int ci) {   // allocator._sanitize
       p.drop = c.plan[c.nplan - 1];
     } else if (c.nplan < MAX_PLAN) {
       int s = newStop(p.dst);
+      if (s < 0) continue;
       c.plan[c.nplan++] = s;
       p.drop = s;
     }

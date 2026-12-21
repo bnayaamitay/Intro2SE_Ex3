@@ -11,9 +11,9 @@
 
 namespace sed {
 
-constexpr int TW_MAX_PAX = 384;      // passengers alive at once (slots are recycled)
-constexpr int TW_MAX_STOPS = 512;    // stop slots (recycled)
-constexpr int TW_MAX_EVENTS = 1024;  // traffic analyzer window
+constexpr int TW_MAX_PAX = 128;      // passengers alive at once (slots are recycled)
+constexpr int TW_MAX_STOPS = 256;    // stop slots (recycled)
+constexpr int TW_MAX_EVENTS = 256;   // traffic analyzer window
 constexpr int ID_LEN = 24;
 
 enum PState { P_FREE = 0, P_WAITING, P_RIDING, P_DELIVERED, P_LEFT };
@@ -70,6 +70,11 @@ struct TCar {
   bool lastQ0None = true;
 };
 
+// Capacity invariants the planner snapshot relies on (checked at compile time).
+static_assert(MAX_PAX >= TW_MAX_PAX, "planner world must hold every live twin passenger");
+static_assert(MAX_STOPS_TOTAL >= TW_MAX_STOPS, "planner world must hold every twin stop");
+static_assert(MAX_REFS >= 2 * TW_MAX_PAX, "refs: pickup/dropoff or onboard/dropoff per passenger");
+
 class Twin {
  public:
   bool configured = false;
@@ -83,6 +88,8 @@ class Twin {
   double now = 0;
   uint32_t corrections = 0;
 
+  // True when no passenger slot or fewer than two stop slots are free (new Requests are refused).
+  bool full() const;
   void reset();
   // Contract: build cars from the parsed config (done by the protocol layer).
   void finishConfig();
@@ -127,6 +134,8 @@ class Twin {
   // passengers / stops
   int newStop(int floor);
   void freeStop(int s);
+  int freeStops() const;
+  int freePaxSlot() const;
   int registerPax(double t, int src, int dst);
   int collect(int stop, bool pickups, int* out) const;   // sorted by pid
   int onboard(int ci, int* out) const;                   // in boarding order

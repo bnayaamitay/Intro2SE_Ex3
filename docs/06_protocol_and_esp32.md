@@ -83,8 +83,8 @@ the PC sends `SETTINGS` and the config again.
 | `secrets.example.h` | WiFi credentials template |
 | `../platformio.ini` | PlatformIO build (`pio run -t upload`) as an alternative to the Arduino IDE |
 
-Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 cars, 384 live passengers in the twin (the planner world holds up to 512), 64 stops per plan,
-128 floors). Floating-point operations are written in the same order as in Python and compiled with
+Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 cars, 128 live passengers (twin and planner world), 256 stop slots, 256 traffic events,
+512 JSON nodes, 64 stops per plan, 128 floors). Floating-point operations are written in the same order as in Python and compiled with
 `-ffp-contract=off`, so both twins stay bit-for-bit equal.
 
 ### Flashing with the Arduino IDE
@@ -94,8 +94,15 @@ Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 c
 4. Connect the PC to that WiFi and run `python -m elevator_sim esp` (uses `config/settings.json → remote.host`).
 
 ### Memory and timing budget
-* Static RAM: twin + planner world ≈ 75 KB, JSON node pool ≈ 30 KB, two 12 KB line buffers.
-  That fits in the ESP32's ~320 KB DRAM next to the WiFi stack.
+* Static RAM (about 58 KB, was about 131 KB): `ProtocolHandler` ~52 KB (twin ~35 KB incl. the 10 KB planner
+  world, JSON pool 512 x 32 B = 16 KB) plus one shared 6 KB line buffer (TCP client, or USB serial when no
+  client is connected). The first build overflowed the ESP32 `dram0_0_seg` by 56 KB, because the WiFi stack
+  already claims most of the static DRAM. `static_assert`s in `twin.h` and `protocol.h` guard these sizes.
+* Overflow is handled safely: a 129th simultaneous passenger gets `ERR capacity full (128 passengers)`
+  (nothing is overwritten), a config with more than 512 JSON nodes gets `ERR too many JSON nodes` (a 16-car
+  config fits when each car lists up to ~18 floors; use `{"min","max"}` ranges for more), and a line over
+  6 KB gets `ERR line too long`.
+  Peak use in the repo's scenarios: 18 live passengers, 125 traffic events, 20 stop slots.
 * Work per call: `O(K·n³)` with `n` ≈ 5–15 stops. On the PC host build a decision takes 3–20 µs (measured).
   ESP32 doubles are software-emulated, so we estimate roughly 1–20 ms per decision (not measured on a board), far below what a person
   at a kiosk notices.
