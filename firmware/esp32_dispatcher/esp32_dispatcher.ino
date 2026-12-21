@@ -11,7 +11,7 @@
 // To join an existing network instead, copy secrets.example.h to secrets.h and
 // fill in WIFI_SSID / WIFI_PASSWORD (secrets.h is git-ignored).
 //
-// Board: any ESP32 dev module (Arduino-ESP32 core 2.x/3.x).
+// Board: any ESP32 dev module (PlatformIO env esp32dev) or ESP32-C6 (env esp32c6), Arduino-ESP32 core 2.x-4.x.
 
 #include <WiFi.h>
 

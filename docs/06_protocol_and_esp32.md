@@ -81,7 +81,7 @@ the PC sends `SETTINGS` and the config again.
 | `src/json.h/.cpp` | Small heap-free JSON reader (fixed node pool) |
 | `src/protocol.h/.cpp` | Message recognition, validation, replies (`ProtocolHandler`) |
 | `secrets.example.h` | WiFi credentials template |
-| `../platformio.ini` | PlatformIO build (`pio run -t upload`) as an alternative to the Arduino IDE |
+| `../platformio.ini` | PlatformIO build as an alternative to the Arduino IDE: `pio run -e esp32dev -t upload` (classic ESP32) or `pio run -e esp32c6 -t upload` (ESP32-C6) |
 
 Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 cars, 128 live passengers (twin and planner world), 256 stop slots, 256 traffic events,
 512 JSON nodes, 64 stops per plan, 128 floors). Floating-point operations are written in the same order as in Python and compiled with
