@@ -32,10 +32,10 @@
 #define LED_PIN 2
 #endif
 
-static const size_t LINE_MAX = 12288;   // a contract config line for 16 cars fits
-static char lineBuf[LINE_MAX];
+static const size_t LINE_BUF_SIZE = 12288;   // a contract config line for 16 cars fits (not LINE_MAX: newer ESP32 toolchains define that macro in limits.h)
+static char lineBuf[LINE_BUF_SIZE];
 static size_t lineLen = 0;
-static char serialBuf[LINE_MAX];
+static char serialBuf[LINE_BUF_SIZE];
 static size_t serialLen = 0;
 static char reply[256];
 
@@ -84,7 +84,7 @@ static void pump(Stream& in, Print& out, char* buf, size_t& len) {
       buf[len] = 0;
       if (len > 0) handleLine(buf, out);
       len = 0;
-    } else if (len + 1 < LINE_MAX) {
+    } else if (len + 1 < LINE_BUF_SIZE) {
       buf[len++] = c;
     } else {  // overflow: drop the line
       len = 0;
