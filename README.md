@@ -8,7 +8,7 @@ An end-to-end **destination-dispatch** elevator system that follows the **class 
 * an online allocation algorithm, **Marginal-Cost Insertion (MCI)**, that minimises total journey time (call → arrival)
 * a **digital twin** of the building inside the allocator, kept in sync from the contract's `ElevatorState` reports
 * an exact, event-driven **building simulator** with an animated, realistic **GUI and destination kiosk**
-* the same allocator in portable C++, built to run on an **ESP32** that the PC simulator talks to over **WiFi** using the contract messages (verified here on the PC host build of the firmware core; see docs/07)
+* the same allocator in portable C++, built to run on an **ESP32** that the PC simulator talks to over **WiFi** using the contract messages (verified on the PC host build and on a real ESP32-C6 board over WiFi; see docs/07)
 
 ```mermaid
 flowchart LR
@@ -34,7 +34,7 @@ make test                                                    # run the whole tes
 .venv/bin/python -m elevator_sim generate                    # → data/requests.csv (contract format)
 .venv/bin/python -m elevator_sim simulate -r data/requests.csv          # → output/output.csv + metrics.json
 .venv/bin/python -m elevator_sim simulate -r data/requests.csv -t subprocess   # decisions by the C++ build
-.venv/bin/python -m elevator_sim simulate -r data/requests.csv -t tcp --host 192.168.4.1   # by the real ESP32 board (needs the board)
+.venv/bin/python -m elevator_sim simulate -r data/requests.csv -t tcp --host <board-ip>   # by the real ESP32 board (needs the board; <board-ip> is printed on serial as "[wifi] station IP ..."; 192.168.4.1 only in AP mode)
 .venv/bin/python -m elevator_sim score output/output.csv     # contract metrics of any team's output
 .venv/bin/python -m elevator_sim benchmark                   # → docs/benchmark_results.md (or: python tools/benchmark.py)
 .venv/bin/python -m elevator_sim -b challenge/four-elevators.config.json simulate -r challenge/requests.morning.csv   # challenge run
@@ -68,7 +68,7 @@ config/building.json         our building in contract format (seed, floors, elev
 config/settings.json         project settings the contract does not cover (traffic, weights, GUI, ESP32)
 data/requests.csv            example request list in contract format                    (Task 7)
 challenge/                   four-elevator challenge: building, morning requests, output_*.csv and
-                             metrics_*.json per algorithm (metrics_esp32.json = host build of the firmware core)
+                             metrics_*.json per algorithm (metrics_esp32.json = host build, metrics_esp32_board.json = real ESP32-C6 board)
 tools/benchmark.py           script wrapper for `elevator_sim benchmark` (writes docs/benchmark_results.md)
 src/elevator_sim/
   contract.py                contract types, parsing and the 8 validation rules

@@ -49,7 +49,7 @@ against 38–91 s for the baselines.
    **identical decisions, produce identical output files and apply identical corrections** as Python,
    on the default building and on a building with basements, floor subsets and mixed cars, with and
    without random boarding. The simulation results above therefore carry over to the firmware core,
-   which is the same code the board runs. This is shown on the PC host build, not on a physical board.
+   which is the same code the board runs. This is shown on the PC host build and confirmed on a real ESP32-C6 board (see the challenge section).
    On the host build a decision takes a few microseconds.
 
 ## Four-elevator challenge (another team's building)
@@ -77,13 +77,17 @@ simulate -r challenge/requests.morning.csv -a <mci|greedy|nearest|round_robin> [
   95th-percentile waits (38.0 s for greedy) are worse: they favour the new passenger over those already assigned.
 * `challenge/metrics_esp32.json` (`mci@host-firmware`) is the host build of the firmware core. It makes the same
   decisions as Python (identical metrics and 84 twin corrections, like Python). Its round trip of about 0.04 ms is
-  a pipe to a local process, **not** a WiFi link to a board. The real-board command is in `05_testing_strategy.md`.
+  a pipe to a local process, **not** a WiFi link to a board.
+* `challenge/metrics_esp32_board.json` (`mci@esp32`, output `challenge/output_esp32_board.csv`) is a **real run on an
+  ESP32-C6 board** (`PONG SmartElevatorESP32 2.0.0`): the PC simulator sent every request over WiFi TCP and the board
+  allocated it. All 48/48 requests were delivered. The board's allocation of every request is identical to the host
+  build (`output_esp32.csv`) and to Python MCI (`output_mci.csv`): 0 differences out of 48. Measured WiFi round trip:
+  average 58.13 ms, maximum 246.65 ms; on-device compute 1376 us per call on average; 84 twin corrections.
 
 ## Limitations and next steps
 
-* **Hardware validation.** The firmware core is verified through the host build, a pipe and a local TCP bridge, never on a physical board. The
-  real-board steps (flashing, latency over WiFi) are documented in `05_testing_strategy.md` §"On the
-  real ESP32" and still need to be performed with the physical board.
+* **Hardware validation.** One real ESP32-C6 run exists (the four-elevator challenge, see above). It covers the
+  challenge scenario only; other buildings and long soak runs were verified on the host build, not on the board.
 * **Other teams' buildings.** If a building orders stops very differently, the twin is corrected at every
   report, so its predictions (not its validity) become less accurate. Our tests cover a "selfish" stop
   order; real cross-team runs are the next step.

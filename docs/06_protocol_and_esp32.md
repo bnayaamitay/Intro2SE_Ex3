@@ -4,7 +4,9 @@
 
 * **WiFi TCP**, port `5005`. By default the ESP32 starts its own access point: SSID `SmartElevator-ESP32`,
   password `elevator123`, IP `192.168.4.1`. To join an existing network, copy
-  `firmware/esp32_dispatcher/secrets.example.h` to `secrets.h` and set `WIFI_SSID` / `WIFI_PASSWORD`.
+  `firmware/esp32_dispatcher/secrets.example.h` to `secrets.h` and set `WIFI_SSID` / `WIFI_PASSWORD`. After a board reset the router may refuse the first association, so the
+  firmware retries up to 4 times (each attempt: disconnect, 1 s pause, up to 5 s wait, so about 6 s each and about 24 s in total) before falling back to the access point. This was run on a real
+  ESP32-C6 in station mode: round trip over WiFi averaged 58.13 ms (max 246.65 ms), see `07_results.md`.
   The board prints its IP on the serial monitor.
 * The same protocol also works over **USB serial** (115200 baud), which helps with debugging.
 * For tests without hardware, `build/host_dispatcher` speaks the same protocol over stdin/stdout. It

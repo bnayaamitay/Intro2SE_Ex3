@@ -49,11 +49,17 @@ static uint32_t micros_now() { return (uint32_t)micros(); }
 static void startWifi() {
 #ifdef WIFI_SSID
   WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.printf("[wifi] connecting to %s", WIFI_SSID);
-  for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) {
-    delay(250);
-    Serial.print('.');
+  // After a board reset the router may still hold the old association and refuse the
+  // first attempt, so retry a few times (4 x ~5 s) before falling back to the AP.
+  for (int attempt = 0; attempt < 4 && WiFi.status() != WL_CONNECTED; attempt++) {
+    WiFi.disconnect();
+    delay(1000);
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    for (int i = 0; i < 20 && WiFi.status() != WL_CONNECTED; i++) {
+      delay(250);
+      Serial.print('.');
+    }
   }
   Serial.println();
   if (WiFi.status() == WL_CONNECTED) {
