@@ -64,21 +64,19 @@ Use another team's building with `-b their_building.json` (any command).
   RTT x ms*, *Connecting…*, *Connection to the board was lost*, or *Not connected – using local Python
   allocator*. **Connect to ESP32…** opens the connection window; everything is managed from there, on any
   network, with no re-flashing:
+  * **Board hotspot** - the board's own WiFi (`SmartElevator-ESP32` / `elevator123`, `192.168.4.1`) is always on.
+    Join it from this computer (on macOS the optional *Join it for me* button does it, after a warning that you lose
+    internet meanwhile) and connect.
   * **Same Wi-Fi** - no typing of the network name: *Scan* shows the networks the **board** sees (like the macOS
-    Wi-Fi menu: signal bars, lock icon; it scans by itself when the window opens with USB or a live link).
-    Pick one, enter the password (open networks need none; WPA-Enterprise is greyed out, it needs a username)
-    and press *Connect board to this Wi-Fi*; *Other network…* is only for hidden names. The board sees 2.4 GHz
-    only, and open campus Wi-Fi with a login page or device isolation will not work: use a phone hotspot (on
-    iPhone enable *Maximize Compatibility*). The board
-    joins it, saves it only after a successful join (a typo cannot lock you out), and the simulator finds it
-    (last address, `smartelevator.local`, or a scan of this computer's /24) and connects.
-  * **Board hotspot** - *Make the board broadcast its own Wi-Fi* (`SmartElevator-ESP32` / `elevator123`,
-    `192.168.4.1`), then join it from this computer (on macOS the optional *Join it for me* button does it,
-    after a warning that you lose internet meanwhile).
-  * **USB cable** - setup / fallback channel that sends the same commands over serial (`pip install pyserial`
-    once), with the same network picker. The demo itself runs over Wi-Fi.
-  * *Find boards* lists boards (it also shows the one you are connected to), *Forget board's saved Wi-Fi*
-    erases the saved network. The board serves one computer at a time and answers `ERR busy` to a second one.
+    Wi-Fi menu: signal bars, lock icon). Pick one, enter the password (open networks need none; WPA-Enterprise is
+    greyed out, it needs a username) and press *Connect board to this Wi-Fi*; *Other network…* is only for hidden
+    names. The board sees 2.4 GHz only, and open campus Wi-Fi with a login page or device isolation will not work:
+    use a phone hotspot (on iPhone enable *Maximize Compatibility*). The board joins it next to its own WiFi and
+    forgets it when powered off.
+  * **USB cable** - optional fallback that sends the same commands over serial (`pip install pyserial` once).
+    It is never needed: a wall charger is enough to power the board.
+  * *Find boards* lists boards (it also shows the one you are connected to). The board serves one computer at a time
+    and answers `ERR busy` to a second one.
   Network and serial work never blocks the window: a request waits for the board's answer while simulated time
   stands still. If the board is unreachable or the link drops mid-run, an error is shown and the GUI falls
   back to the local Python allocator and keeps running. `gui -t tcp --host <ip>` connects automatically at

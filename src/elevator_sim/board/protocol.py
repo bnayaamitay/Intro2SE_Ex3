@@ -18,7 +18,9 @@ ERROR_TEXT = {
     "bad-json": "the board could not read the request",
     "bad-ssid": "the network name must be 1 to 32 bytes",
     "bad-pass": "the password must be empty (open network) or 8 to 63 bytes",
-    "join-failed": "wrong password or the network is out of range; the board is back on its own hotspot",
+    "join-failed": "wrong password or the network is out of range; the board is still on its own hotspot",
+    "subnet-clash": "that network uses the same addresses as the board's hotspot (192.168.4.x); "
+                    "use the direct connection instead",
     "line-too-long": "the request was too long for the board",
 }
 
@@ -91,10 +93,6 @@ def cmd_wifi_set(ssid: str, password: str) -> str:
 
 def cmd_wifi_ap() -> str:
     return "WIFI AP"
-
-
-def cmd_wifi_clear() -> str:
-    return "WIFI CLEAR"
 
 
 def cmd_wifi_scan() -> str:

@@ -389,7 +389,7 @@ void Twin::admit(int ps, int ci) {   // Simulation.admit (car controller, twin m
   onPlanChanged(ci);
 }
 
-int Twin::onRequest(const char* rid, double t, int src, int dst) {   // TwinAllocator.on_request
+int Twin::onRequest(const char* rid, double t, int src, int dst, CarScore* trace) {   // TwinAllocator.on_request
   (void)rid;
   advanceTo(t);
   int ps = registerPax(t, src, dst);
@@ -404,7 +404,7 @@ int Twin::onRequest(const char* rid, double t, int src, int dst) {   // TwinAllo
     only = eligible[rr_ % ne];
     rr_++;
   }
-  Result r = dispatch(world_, params, worldIdx_[ps], settings.mode, only);
+  Result r = dispatch(world_, params, worldIdx_[ps], settings.mode, only, trace);
   if (!r.ok) { pax_[ps].state = P_LEFT; return -1; }
   admit(ps, r.car);
   return r.car;

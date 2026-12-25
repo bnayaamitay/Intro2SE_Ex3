@@ -17,7 +17,7 @@ static uint32_t micros_now() {
 int main() {
   std::ios::sync_with_stdio(false);
   static sed::ProtocolHandler handler;
-  static char out[1024];
+  static char out[1536];   // same size as the firmware's reply buffer
   std::string line;
   while (std::getline(std::cin, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();

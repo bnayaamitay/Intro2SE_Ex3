@@ -1,19 +1,23 @@
-"""Telling the board which WiFi to use (``WIFI SET`` / ``WIFI AP`` / ``WIFI CLEAR``), over any ``Channel``."""
+"""Telling the board which WiFi to join or leave (``WIFI SET`` / ``WIFI AP``), over any ``Channel``.
+
+The board's own hotspot is always up, so a dropped link while joining is answered by reopening the hotspot
+and asking there; it is never treated as "the board moved", which would find ``192.168.4.1`` and call it joined.
+"""
 
 from __future__ import annotations
 
+import ipaddress
 import time
 from typing import Callable
 
 from .channel import Channel
-from .discovery import BoardInfo
+from .discovery import AP_HOST, BoardInfo
 from .protocol import (
     SCAN_TIMEOUT_S,
     BoardError,
     ScanNetwork,
     WifiStatus,
     cmd_wifi_ap,
-    cmd_wifi_clear,
     cmd_wifi_query,
     cmd_wifi_scan,
     cmd_wifi_set,
@@ -24,7 +28,15 @@ from .protocol import (
 
 JOIN_TIMEOUT_S = 30.0
 POLL_INTERVAL_S = 1.0
-HOTSPOT_RECHECK_S = 12.0     # how long the board gets to reopen its hotspot after a failed join
+HOTSPOT_NET = ipaddress.ip_network(f"{AP_HOST}/24", strict=False)
+
+
+def _is_link_drop(channel: Channel, exc: Exception) -> bool:
+    """A TCP link may die while the board changes channel; USB never drops and a silent peer is not proof."""
+    drops = getattr(channel, "link_drops", None)
+    if not isinstance(exc, OSError) or drops is False:
+        return False
+    return drops is True or not isinstance(exc, TimeoutError)
 
 
 class BoardProvisioner:
@@ -41,15 +53,14 @@ class BoardProvisioner:
         """The networks the BOARD sees (not this computer), strongest first. Takes 2 to 5 seconds."""
         return parse_wifi_scan(channel.request(cmd_wifi_scan(), SCAN_TIMEOUT_S))
 
-    def join_network(self, channel: Channel, ssid: str, password: str,
-                     on_progress: Callable[[str], None] = lambda text: None,
-                     reopen: Callable[[], Channel] | None = None) -> BoardInfo:
-        """Make the board join ``ssid`` and return it once it answers on the new network.
+    def board_join(self, channel: Channel, ssid: str, password: str,
+                   on_progress: Callable[[str], None] = lambda text: None,
+                   reopen: Callable[[], Channel] | None = None) -> str:
+        """Make the board join ``ssid`` and return its address on that network (the board stores nothing).
 
-        ``reopen`` opens a new link to the board's hotspot; it is used when the first link dropped (TCP) and the
-        board is not found on the network, to read whether the join failed. Raises ``BoardError('join-failed')``
-        (the board fell back to its hotspot) or ``TimeoutError``. Credentials are saved on the board only after a
-        successful join.
+        ``reopen`` opens a new link to the board's hotspot, used when the first link dropped (TCP). Raises
+        ``BoardError('join-failed')`` (the board is on its hotspot only), ``BoardError('subnet-clash')`` or
+        ``TimeoutError``.
         """
         command = cmd_wifi_set(ssid, password)       # validates first, nothing is sent for bad input
         on_progress("Sending the network to the board…")
@@ -60,68 +71,62 @@ class BoardProvisioner:
         if reply != "OK WIFI JOINING":
             raise BoardError("bad-cmd", reply[:40])
         on_progress(f"The board is joining {ssid}…")
-        ip_hint = self._wait_for_join(channel)
+        ip = self._wait_for_join(channel, reopen)
+        if ipaddress.ip_address(ip) in HOTSPOT_NET:
+            raise BoardError("subnet-clash", ip)
+        return ip
+
+    def join_network(self, channel: Channel, ssid: str, password: str,
+                     on_progress: Callable[[str], None] = lambda text: None,
+                     reopen: Callable[[], Channel] | None = None) -> BoardInfo:
+        """``board_join``, then find the board at its new address (never at its hotspot address)."""
+        ip = self.board_join(channel, ssid, password, on_progress, reopen)
         on_progress("Joined. Looking for the board on the network…")
-        boards = self._discover(ip_hint)
+        boards = [b for b in self._discover(ip) if b.host != AP_HOST]
         if boards:
-            return boards[0]
-        if ip_hint is None:
-            self._explain_dropped_join(reopen)
-        raise TimeoutError("The board joined the network but this computer cannot reach it. "
+            return next((b for b in boards if b.host == ip), boards[0])
+        raise TimeoutError(f"The board joined {ssid} at {ip} but this computer cannot reach it. "
                            "Make sure this computer is on the same network, then press Find boards.")
 
-    def _explain_dropped_join(self, reopen: Callable[[], Channel] | None) -> None:
-        """The link dropped and nothing answered on the network: ask the board's hotspot what happened.
-
-        Raises ``join-failed`` when the board is back on its hotspot, or a ``TimeoutError`` saying that the
-        outcome is unknown. Returns when the board reports that it joined (the caller then says it is unreachable).
-        """
-        unknown = TimeoutError("The board dropped this connection while joining, and it did not answer on its "
-                               "hotspot or on this network, so the result is unknown. Check that the board is "
-                               "powered and this computer is on the same network, then press Find boards.")
-        if reopen is None:
-            raise unknown
-        deadline = self._now() + HOTSPOT_RECHECK_S
-        while True:
-            try:
-                link = reopen()
-                try:
-                    st = self.status(link)
-                finally:
-                    link.close()
-            except (ConnectionError, OSError, TimeoutError, ValueError):
-                if self._now() >= deadline:
-                    raise unknown from None
-                self._sleep(POLL_INTERVAL_S)
-                continue
-            if st.joined:
-                return
-            if st.state == "failed" or st.mode == "ap":
-                raise BoardError("join-failed")
-            if self._now() >= deadline:
-                raise unknown
-            self._sleep(POLL_INTERVAL_S)
-
-    def _wait_for_join(self, channel: Channel) -> str | None:
-        """Poll ``WIFI?``; returns the board's new IP, or ``None`` when the link dropped (TCP on the hotspot)."""
+    def _wait_for_join(self, channel: Channel, reopen: Callable[[], Channel] | None) -> str:
+        """Poll ``WIFI?`` until joined or the deadline; after a dropped link, poll through ``reopen``."""
+        unknown = TimeoutError("The board dropped this connection while joining and did not answer on its "
+                               "hotspot again, so the result is unknown. Join the board's Wi-Fi and try again.")
         deadline = self._now() + JOIN_TIMEOUT_S
-        while self._now() < deadline:
-            self._sleep(POLL_INTERVAL_S)
-            try:
-                st = self.status(channel)
-            except (ConnectionError, OSError, TimeoutError) as exc:
-                drops = getattr(channel, "link_drops", None)
-                if drops is False or (isinstance(exc, TimeoutError) and drops is not True):
-                    raise                            # USB never drops; a silent TCP peer is not proof either
-                return None                          # the board left its hotspot: expected over TCP
-            if st.state == "failed" or (st.mode == "ap" and st.state == "idle"):
-                raise BoardError("join-failed")
-            if st.joined:
-                return st.ip
-        raise TimeoutError("The board did not finish joining the network in time.")
+        link: Channel | None = channel
+        dropped = False
+        try:
+            while self._now() < deadline:
+                self._sleep(POLL_INTERVAL_S)
+                try:
+                    link = link or reopen()
+                    st = self.status(link)
+                except (OSError, ValueError, BoardError) as exc:
+                    if not dropped:
+                        if not _is_link_drop(channel, exc):
+                            raise
+                        if reopen is None:
+                            raise unknown from exc
+                        dropped = True
+                    elif isinstance(exc, BoardError) and exc.code != "busy":
+                        raise
+                    if link is not None and link is not channel:
+                        link.close()
+                    link = None
+                    continue
+                if st.state == "failed" or (st.mode == "ap" and st.state == "idle"):
+                    raise BoardError("join-failed")
+                if st.joined:
+                    return st.ip
+            if link is None:
+                raise unknown
+            raise TimeoutError("The board did not finish joining the network in time.")
+        finally:
+            if link is not None and link is not channel:
+                link.close()
 
     def start_hotspot(self, channel: Channel) -> str:
-        """Switch the board to its own WiFi; returns the address to use (``192.168.4.1``)."""
+        """Make the board leave the joined network; returns its hotspot address (``192.168.4.1``)."""
         reply = channel.request(cmd_wifi_ap())
         err = parse_error(reply)
         if err is not None:
@@ -129,9 +134,3 @@ class BoardProvisioner:
         if not reply.startswith("OK WIFI AP"):
             raise BoardError("bad-cmd", reply[:40])
         return reply.split()[-1]
-
-    def forget_network(self, channel: Channel) -> None:
-        reply = channel.request(cmd_wifi_clear())
-        err = parse_error(reply)
-        if err is not None:
-            raise err

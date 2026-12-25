@@ -186,6 +186,24 @@ bool ProtocolHandler::configure(int root, const char** err) {
   return true;
 }
 
+void ProtocolHandler::writeScores(char* out, size_t n) const {
+  const Settings& s = twin_.settings;
+  const char* mode = s.round_robin ? "round_robin" : s.mode == MODE_SELFISH ? "greedy"
+                     : s.mode == MODE_WAIT_ONLY ? "nearest" : "mci";
+  size_t pos = (size_t)snprintf(out, n, "SCORES {\"request_id\":\"%s\",\"mode\":\"%s\",\"cars\":[", scored_id_, mode);
+  for (int i = 0; i < twin_.ncars && pos < n; i++) {
+    const CarScore& c = trace_[i];
+    const char* sep = i ? "," : "";
+    if (c.feasible)
+      pos += (size_t)snprintf(out + pos, n - pos, "%s[\"%s\",%.6f,%.6f,%.6f,%.6f]", sep, twin_.cars[i].id, c.score,
+                              c.marginal, c.board, c.arrival);
+    else
+      pos += (size_t)snprintf(out + pos, n - pos, "%s[\"%s\",null,null,null,null]", sep, twin_.cars[i].id);
+  }
+  if (pos + 3 > n) snprintf(out, n, "ERR scores too long");   // never send half a list
+  else snprintf(out + pos, n - pos, "]}");
+}
+
 bool ProtocolHandler::handle(const char* line, char* out, size_t n, uint32_t (*micros_now)()) {
   while (*line == ' ' || *line == '\t') line++;
   if (startsWith(line, "PING")) {
@@ -199,6 +217,17 @@ bool ProtocolHandler::handle(const char* line, char* out, size_t n, uint32_t (*m
              (unsigned long)max_us_);
     return true;
   }
+  if (startsWith(line, "EXPLAIN 1") || startsWith(line, "EXPLAIN 0")) {
+    explain_ = line[8] == '1';
+    have_scores_ = false;
+    snprintf(out, n, "OK EXPLAIN");
+    return true;
+  }
+  if (startsWith(line, "SCORES")) {
+    if (have_scores_) writeScores(out, n);
+    else snprintf(out, n, "ERR no scores");
+    return true;
+  }
   const char* err = nullptr;
   if (startsWith(line, "SETTINGS")) {
     int root = json_.parse(line + 8);
@@ -207,6 +236,7 @@ bool ProtocolHandler::handle(const char* line, char* out, size_t n, uint32_t (*m
       snprintf(out, n, "ERR %s", root < 0 ? json_.error() : err);
       return true;
     }
+    explain_ = have_scores_ = false;   // a new session starts with explain off
     snprintf(out, n, "OK SETTINGS");
     return true;
   }
@@ -217,6 +247,7 @@ bool ProtocolHandler::handle(const char* line, char* out, size_t n, uint32_t (*m
     return true;
   }
   if (json_.get(root, "building") >= 0) {   // SimulationConfig
+    have_scores_ = false;
     if (!configure(root, &err)) {
       errors_++;
       twin_.configured = false;
@@ -243,14 +274,23 @@ bool ProtocolHandler::handle(const char* line, char* out, size_t n, uint32_t (*m
       snprintf(out, n, "ERR bad Request");
       return true;
     }
+    have_scores_ = false;
+    CarScore* trace = explain_ ? trace_ : nullptr;
     uint32_t t0 = micros_now();
-    int car = twin_.onRequest(nullptr, t, src, dst);
+    int car = twin_.onRequest(nullptr, t, src, dst, trace);
     uint32_t us = micros_now() - t0;
     if (car < 0) {
       errors_++;
       if (twin_.full()) snprintf(out, n, "ERR capacity full (%d passengers)", TW_MAX_PAX);
       else snprintf(out, n, "ERR no elevator serves %d->%d", src, dst);
       return true;
+    }
+    if (trace) {
+      const JNode& id = json_.node(rid);
+      int len = id.len < (int)sizeof scored_id_ ? id.len : 0;
+      memcpy(scored_id_, id.str, (size_t)len);
+      scored_id_[len] = 0;
+      have_scores_ = true;
     }
     requests_++;
     total_us_ += us;

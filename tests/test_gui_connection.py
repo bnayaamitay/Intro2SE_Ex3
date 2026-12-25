@@ -163,9 +163,6 @@ class FakeProvisioner:
         self.channels.append(channel)
         return "192.168.4.1"
 
-    def forget_network(self, channel):
-        self.channels.append(channel)
-
     def scan_networks(self, channel):
         self.channels.append(channel)
         if self.error:
@@ -377,7 +374,7 @@ def test_scan_prefers_usb_then_the_live_session(pyserial_installed):
 def test_usb_link_is_opened_once_and_reused_until_the_window_closes(pyserial_installed):
     opened = []
     presenter, _v, _s, ui = make_presenter(FakeProvisioner(result=[]), ports=["/dev/cu.usbmodem1"], opened=opened)
-    for action in (presenter.scan, lambda: presenter.start_hotspot(True), lambda: presenter.forget_network(True)):
+    for action in (presenter.scan, lambda: presenter.start_hotspot(True), presenter.scan):
         action()
         assert drive(ui, lambda: not presenter.busy)
     assert len(opened) == 1 and not opened[0].closed        # one open = one board reboot

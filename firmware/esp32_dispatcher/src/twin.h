@@ -93,8 +93,8 @@ class Twin {
   void reset();
   // Contract: build cars from the parsed config (done by the protocol layer).
   void finishConfig();
-  // Contract Request -> index of the chosen car (or -1).
-  int onRequest(const char* rid, double t, int src, int dst);
+  // Contract Request -> index of the chosen car (or -1). `trace`: per-car scores of this decision.
+  int onRequest(const char* rid, double t, int src, int dst, CarScore* trace = nullptr);
   // Contract ElevatorState.
   void onState(int car, double t, int floor, const int* queue, int nq);
 

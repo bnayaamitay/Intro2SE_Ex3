@@ -9,6 +9,10 @@
 //   {"request_id","time_s","src","dst"}    -> {"request_id":..,"elevator_id":..}  (contract Response)
 //   {"elevator_id","time_s","floor","queue",["persons"],["load_kg"]}
 //                                          -> (no reply; contract ElevatorState)
+//   EXPLAIN 1|0                            -> OK EXPLAIN           (record per-car scores; SETTINGS resets it)
+//   SCORES                                 -> SCORES {"request_id":..,"mode":..,
+//                                               "cars":[[id,score,marginal,board,arrival],..]}  (last Request;
+//                                               null values: car not eligible or not considered) | ERR no scores
 //   STATS                                  -> STATS requests=.. states=.. corrections=.. errors=..
 //                                                   avg_us=.. max_us=..
 //   anything malformed                     -> ERR <reason>   (for ElevatorState: counted only)
@@ -36,10 +40,14 @@ class ProtocolHandler {
   bool settings(int root, const char** err);
   bool parseFloors(int node, int* out, int* n, const char** err);
   int carIndex(const JNode& id) const;
+  void writeScores(char* out, size_t out_size) const;
 
   Json json_;
   Twin twin_;
   Settings pending_;
+  bool explain_ = false, have_scores_ = false;
+  CarScore trace_[MAX_CARS];
+  char scored_id_[64] = {0};     // request_id of the traced decision ("" if longer)
   uint32_t requests_ = 0, states_ = 0, errors_ = 0;
   uint64_t total_us_ = 0;
   uint32_t max_us_ = 0;

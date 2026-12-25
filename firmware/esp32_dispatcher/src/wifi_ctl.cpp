@@ -205,36 +205,29 @@ bool WifiCtl::pollScanReply(char* out, size_t n) {
 }
 
 void WifiCtl::begin() {
-  forceAp_ = hal_.loadForceAp();
-  const char *hs, *hp;
-  if (forceAp_) { toAp(); return; }
-  if (hal_.loadCreds(ssid_, pass_)) { startJoin(NVS, 0); return; }
-  if (hal_.headerCreds(&hs, &hp)) {
-    snprintf(ssid_, sizeof ssid_, "%s", hs);
-    snprintf(pass_, sizeof pass_, "%s", hp);
-    startJoin(HEADER, 0);
-    return;
-  }
-  toAp();
+  hal_.purgeStored();
+  hal_.apStart();
+  hal_.servicesStart();
 }
 
-void WifiCtl::startJoin(Source src, uint32_t delayMs) {
-  src_ = src;
+void WifiCtl::startJoin(bool userJoin, uint32_t delayMs) {
+  userJoin_ = userJoin;
   state_ = JOINING;
   mode_ = STA;
   attempt_ = 0;
   phase_ = KICK;
   phaseAt_ = hal_.millis() + delayMs;
   joinPending_ = true;
-  pendingAp_ = false;
+  pendingLeave_ = false;
   lostAt_ = 0;
 }
 
-void WifiCtl::toAp() {
-  hal_.apStart();
+// Stop the station side (and its retries, which would keep moving the hotspot's channel).
+void WifiCtl::leaveNetwork() {
+  hal_.staDisconnect();
   mode_ = AP;
-  joinPending_ = pendingAp_ = false;
-  hal_.servicesStart();
+  state_ = IDLE;
+  joinPending_ = pendingLeave_ = false;
 }
 
 void WifiCtl::stepJoin() {
@@ -253,16 +246,10 @@ void WifiCtl::stepJoin() {
     if (hal_.staConnected()) {
       joinPending_ = false;
       state_ = IDLE;
-      retried_ = false;
-      if (src_ == SET) {
-        hal_.saveCreds(ssid_, pass_);
-        hal_.saveForceAp(false);
-        forceAp_ = false;
-      }
       hal_.servicesStart();
     } else if ((int32_t)(now - phaseAt_) >= 0) {
       if (++attempt_ < JOIN_ATTEMPTS) { phase_ = KICK; phaseAt_ = now; }
-      else { toAp(); state_ = FAILED; }          // NVS untouched: a typo cannot brick auto-join
+      else { leaveNetwork(); state_ = FAILED; }
     }
   }
 }
@@ -274,18 +261,15 @@ void WifiCtl::loop() {
     if (r != -1) finishScan(r);
     else if ((int32_t)(now - scanAt_) >= (int32_t)SCAN_TIMEOUT_MS) finishScan(-2);
   }
-  if (pendingAp_ && (int32_t)(now - phaseAt_) >= 0) {
-    toAp();
-    state_ = IDLE;
+  if (pendingLeave_ && (int32_t)(now - phaseAt_) >= 0) {
+    leaveNetwork();
     return;
   }
   if (joinPending_) { stepJoin(); return; }
-  if (mode_ == STA && state_ == IDLE) {            // link loss: one re-join, then the hotspot
+  if (mode_ == STA && state_ == IDLE) {            // link loss: one re-join, then only the hotspot
     if (hal_.staConnected()) { lostAt_ = 0; return; }
     if (lostAt_ == 0) lostAt_ = now ? now : 1;
-    if ((int32_t)(now - lostAt_) >= (int32_t)LINK_LOST_MS) {
-      if (!retried_) { retried_ = true; startJoin(src_, 0); } else toAp();
-    }
+    if ((int32_t)(now - lostAt_) >= (int32_t)LINK_LOST_MS) startJoin(false, 0);
   }
 }
 
@@ -293,31 +277,25 @@ void WifiCtl::status(char* out, size_t n) {
   char ip[20] = "", ss[200] = "";
   hal_.ip(ip, sizeof ip, mode_ == AP);
   jsonEscape(mode_ == STA ? ssid_ : "", ss, sizeof ss);
-  char saved_s[WIFI_SSID_MAX + 1], saved_p[WIFI_PASS_MAX + 1];
-  bool saved = hal_.loadCreds(saved_s, saved_p);
   bool up = mode_ == AP || hal_.staConnected();
   snprintf(out, n,
-           "WIFI {\"mode\":\"%s\",\"state\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"saved\":%s,\"host\":\"%s\"}",
+           "WIFI {\"mode\":\"%s\",\"state\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"saved\":false,\"host\":\"%s\"}",
            mode_ == AP ? "ap" : "sta", state_ == JOINING ? "joining" : state_ == FAILED ? "failed" : "idle", ss,
            state_ == JOINING || !up ? "" : ip, mode_ == STA && up && state_ != JOINING ? hal_.rssi() : 0,
-           saved ? "true" : "false", HOST_NAME);
+           HOST_NAME);
 }
 
-// A management command means the user is here and wants something else: drop the join that the board started by
-// itself (boot, or re-join after a link loss) and fall back to the hotspot. A user-started join is never cancelled.
-void WifiCtl::cancelAutoJoin() {
-  if (state_ != JOINING || src_ == SET) return;
-  toAp();
-  state_ = IDLE;
+// A management command means the user is here and wants something else: drop the re-join that the board started by
+// itself after a link loss. A user-started join is never cancelled.
+void WifiCtl::cancelRejoin() {
+  if (state_ == JOINING && !userJoin_) leaveNetwork();
 }
 
 bool WifiCtl::handle(const char* line, char* out, size_t n) {
   while (*line == ' ' || *line == '\t') line++;
   if (!startsWith(line, "WIFI")) return false;
   if (strcmp(line, "WIFI?") == 0) { status(out, n); return true; }
-  if (startsWith(line, "WIFI SET") || strcmp(line, "WIFI SCAN") == 0 || strcmp(line, "WIFI AP") == 0 ||
-      strcmp(line, "WIFI CLEAR") == 0)
-    cancelAutoJoin();
+  if (startsWith(line, "WIFI SET") || strcmp(line, "WIFI SCAN") == 0 || strcmp(line, "WIFI AP") == 0) cancelRejoin();
   if (startsWith(line, "WIFI SET")) {
     if (state_ == JOINING || scanning_ || scanDone_) { snprintf(out, n, "ERR busy"); return true; }
     char ssid[WIFI_SSID_MAX + 2], pass[WIFI_PASS_MAX + 2];
@@ -327,12 +305,12 @@ bool WifiCtl::handle(const char* line, char* out, size_t n) {
     if (lp != 0 && (lp < 8 || lp > WIFI_PASS_MAX)) { snprintf(out, n, "ERR bad-pass"); return true; }
     memcpy(ssid_, ssid, ls + 1);
     memcpy(pass_, pass, lp + 1);
-    startJoin(SET, REPLY_GRACE_MS);
+    startJoin(true, REPLY_GRACE_MS);
     snprintf(out, n, "OK WIFI JOINING");
     return true;
   }
   if (strcmp(line, "WIFI SCAN") == 0) {
-    if (state_ == JOINING || joinPending_ || pendingAp_ || scanning_ || scanDone_) { snprintf(out, n, "ERR busy"); return true; }
+    if (state_ == JOINING || joinPending_ || pendingLeave_ || scanning_ || scanDone_) { snprintf(out, n, "ERR busy"); return true; }
     if (!hal_.scanStart()) { snprintf(out, n, "ERR scan-failed"); return true; }
     scanning_ = true;
     scanAt_ = hal_.millis();
@@ -341,9 +319,7 @@ bool WifiCtl::handle(const char* line, char* out, size_t n) {
   }
   if (strcmp(line, "WIFI AP") == 0) {
     if (scanning_ || scanDone_) { snprintf(out, n, "ERR busy"); return true; }
-    forceAp_ = true;
-    hal_.saveForceAp(true);
-    pendingAp_ = true;
+    pendingLeave_ = true;
     joinPending_ = false;
     state_ = IDLE;
     phaseAt_ = hal_.millis() + REPLY_GRACE_MS;
@@ -351,10 +327,6 @@ bool WifiCtl::handle(const char* line, char* out, size_t n) {
     return true;
   }
   if (strcmp(line, "WIFI CLEAR") == 0) {
-    hal_.clearCreds();
-    hal_.saveForceAp(false);
-    forceAp_ = false;
-    if (state_ == FAILED) state_ = IDLE;
     snprintf(out, n, "OK WIFI CLEARED");
     return true;
   }

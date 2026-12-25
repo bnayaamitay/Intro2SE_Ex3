@@ -67,6 +67,12 @@ struct Result {
   uint32_t evaluations = 0;
 };
 
+// What one car would cost for the new passenger (recorded only when a trace is asked for).
+struct CarScore {
+  bool feasible = false;   // false: cannot take the call, or not considered
+  double score = 0, marginal = 0, board = 0, arrival = 0;
+};
+
 // Kinematics
 double rest_to_rest_time(double distance, double vmax, double accel);
 double travel_time(double x0, double v0, double target, double vmax, double accel);
@@ -74,6 +80,8 @@ int leg_directions(double x0, double v0, double target, double accel, int out[2]
 
 // Allocation: choose car + insertion for passenger index `newIdx`.
 // `params[c]` is the model of car c (cars differ). `onlyCar` >= 0 restricts the search.
-Result dispatch(const World& w, const Params* params, int newIdx, int mode, int onlyCar = -1);
+// `trace`, if given, receives one CarScore per car of `w`.
+Result dispatch(const World& w, const Params* params, int newIdx, int mode, int onlyCar = -1,
+                CarScore* trace = nullptr);
 
 }  // namespace sed

@@ -290,14 +290,16 @@ bool best_in_car(const World& w, const Car& car, const Params& p, int newIdx, in
 
 }  // namespace
 
-Result dispatch(const World& w, const Params* params, int newIdx, int mode, int onlyCar) {
+Result dispatch(const World& w, const Params* params, int newIdx, int mode, int onlyCar, CarScore* trace) {
   Result best;
   uint32_t evals = 0;
   for (int c = 0; c < w.ncars; c++) {
     const Car& car = w.cars[c];
+    if (trace) trace[c] = CarScore();
     if (onlyCar >= 0 && car.id != onlyCar) continue;
     Result r;
     if (!best_in_car(w, car, params[car.id], newIdx, mode, r, evals)) continue;
+    if (trace) trace[c] = {true, r.score, r.marginal, r.board, r.arrival};
     if (!best.ok || r.score < best.score - TIE_EPS) best = r;
   }
   best.evaluations = evals;

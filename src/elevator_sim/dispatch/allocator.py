@@ -18,7 +18,8 @@ reality (random boarding times, foreign stop ordering, people left behind) - see
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from typing import Callable
 
 from ..config import Settings, SimulationConfig
 from ..contract import ContractConfig, ElevatorState, Request, Response
@@ -29,8 +30,31 @@ MODES = {"mci": MODE_MARGINAL, "greedy": MODE_SELFISH, "nearest": MODE_WAIT_ONLY
          "round_robin": MODE_MARGINAL}
 
 
+@dataclass(frozen=True)
+class CarScore:
+    """What one car would cost for a call; all ``None`` when it is not eligible or was not considered."""
+    elevator_id: str
+    score: float | None
+    marginal: float | None
+    board: float | None
+    arrival: float | None
+
+
+@dataclass(frozen=True)
+class Decision:
+    """One allocation decision, reported by the allocator that took it."""
+    request_id: str
+    src: int
+    dst: int
+    mode: str                      # algorithm name
+    source: str                    # "python", "host" (C++ build) or "esp32"
+    winner: str
+    cars: tuple[CarScore, ...]     # empty when the board cannot report its values (old firmware)
+
+
 class Allocator(ABC):
     name = "abstract"
+    decision_sink: Callable[[Decision], None] | None = None     # set by a display that wants the values
 
     @abstractmethod
     def configure(self, config: ContractConfig) -> None: ...
@@ -45,14 +69,20 @@ class Allocator(ABC):
         """Release external resources."""
 
 
-def choose_car(view, pv, params: list[PlannerParams], mode: int, only: int | None = None):
-    """The allocation rule: best (car, insertion) by ``mode``; ties -> lower car index."""
+def choose_car(view, pv, params: list[PlannerParams], mode: int, only: int | None = None,
+               trace: list | None = None):
+    """The allocation rule: best (car, insertion) by ``mode``; ties -> lower car index.
+
+    ``trace`` receives ``(car index, insertion or None)`` for every car considered.
+    """
     best = None
     for car in view.cars:
         if only is not None and car.car_id != only:
             continue
         res = best_insertion(car, to_internal(car.plan), pv, view.passengers,
                              params[car.car_id], view.now, mode)
+        if trace is not None:
+            trace.append((car.car_id, res))
         if res is not None and (best is None or res.score < best[1].score - TIE_EPS):
             best = (car.car_id, res)
     return best
@@ -92,11 +122,25 @@ class TwinAllocator(Allocator):
             eligible = [i for i, prm in enumerate(self.params) if prm.serves(req.src, req.dst)]
             only = eligible[self._rr % len(eligible)]
             self._rr += 1
-        best = choose_car(view, view.passengers[p.pid], self.params, self.mode, only)
+        trace = None if self.decision_sink is None else []
+        best = choose_car(view, view.passengers[p.pid], self.params, self.mode, only, trace)
         if best is None:
             raise RuntimeError(f"no elevator can serve {req.request_id}")
         tw.admit(p, best[0])
-        return Response(req.request_id, self.cfg.elevators[best[0]].id)
+        winner = self.cfg.elevators[best[0]].id
+        if trace is not None:
+            self._report(req, winner, trace)
+        return Response(req.request_id, winner)
+
+    def _report(self, req: Request, winner: str, trace: list) -> None:
+        results = dict(trace)
+        cars = []
+        for i, elevator in enumerate(self.cfg.elevators):
+            res = results.get(i)
+            values = (None,) * 4 if res is None else (
+                res.score, res.marginal_cost, res.predicted_board, res.predicted_arrival)
+            cars.append(CarScore(elevator.id, *values))
+        self.decision_sink(Decision(req.request_id, req.src, req.dst, self.algorithm, "python", winner, tuple(cars)))
 
     def on_state(self, state: ElevatorState) -> None:
         tw = self.twin

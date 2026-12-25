@@ -1,13 +1,13 @@
-// Host test harness for WifiCtl: a fake clock, fake NVS and fake radio driven by text commands on stdin.
+// Host test harness for WifiCtl: a fake clock, fake storage and fake radio driven by text commands on stdin.
 //   NET <ssid> <pass>        define a reachable network (tab separated fields; tab-separated everywhere)
-//   HEADER <ssid> <pass>     compile-time secrets.h credentials
-//   BOOT                     (re)create the controller; NVS survives
+//   STORED <ssid>            a network left in flash by older firmware
+//   BOOT                     power cycle: (re)create the controller; flash survives
 //   CMD <line>               send a WIFI command, print the reply
 //   ADVANCE <ms>             run loop() every 50 ms for that long
 //   LINK <0|1>               drop / restore the current station link
 //   SCAN <ssid> <rssi> <ch> <auth>  add a network the fake radio sees (auth = ScanEntry::auth number 0..6)
 //   SCANMS <ms>              how long a scan takes (default 3000); SCANFAIL <0|1> makes scanStart/poll fail
-//   STATE                    print WIFI? and "ap=<0|1> nvs=<ssid or ->" and "services=<n>"
+//   STATE                    print WIFI? and "ap=<hotspot up> stored=<ssid or -> apStarts=<n> ..."
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -20,42 +20,27 @@
 
 struct FakeHal : sed::WifiHal {
   uint32_t now = 1000;
-  bool nvsHas = false, force = false, hasHeader = false, linkUp = true, connected = false, ap = false;
-  std::string nvsSsid, nvsPass, hdrSsid, hdrPass, target;
+  bool linkUp = true, connected = false, trying = false, ap = false;
+  std::string stored;
   std::map<std::string, std::string> nets;
   std::string wantSsid, wantPass;
-  int services = 0;
+  int services = 0, apStarts = 0;
   std::vector<sed::ScanEntry> seen;
   uint32_t scanMs = 3000, scanBegan = 0;
   bool scanning = false, scanFail = false;
   int scanStarts = 0, scanEnds = 0;
   uint32_t millis() override { return now; }
-  bool loadCreds(char* s, char* p) override {
-    if (!nvsHas) return false;
-    strcpy(s, nvsSsid.c_str());
-    strcpy(p, nvsPass.c_str());
-    return true;
-  }
-  void saveCreds(const char* s, const char* p) override { nvsHas = true; nvsSsid = s; nvsPass = p; }
-  void clearCreds() override { nvsHas = false; nvsSsid.clear(); nvsPass.clear(); }
-  bool loadForceAp() override { return force; }
-  void saveForceAp(bool on) override { force = on; }
-  bool headerCreds(const char** s, const char** p) override {
-    if (!hasHeader) return false;
-    *s = hdrSsid.c_str();
-    *p = hdrPass.c_str();
-    return true;
-  }
-  void staDisconnect() override { connected = false; ap = false; }
-  void staBegin(const char* s, const char* p) override { wantSsid = s; wantPass = p; connected = false; ap = false; }
+  void purgeStored() override { stored.clear(); }
+  void staDisconnect() override { connected = trying = false; }
+  void staBegin(const char* s, const char* p) override { wantSsid = s; wantPass = p; connected = false; trying = true; }
   bool staConnected() override {
-    if (!connected && !ap && linkUp) {
+    if (!connected && trying && linkUp) {
       auto it = nets.find(wantSsid);
       connected = it != nets.end() && it->second == wantPass;
     }
     return connected && linkUp;
   }
-  void apStart() override { ap = true; connected = false; }
+  void apStart() override { ap = true; apStarts++; }
   void servicesStart() override { services++; }
   int rssi() override { return -55; }
   void ip(char* out, size_t n, bool isAp) override { snprintf(out, n, "%s", isAp ? "192.168.4.1" : "192.168.1.50"); }
@@ -92,7 +77,7 @@ int main() {
     auto f = split(line);
     if (f.empty()) continue;
     if (f[0] == "NET") hal.nets[f[1]] = f.size() > 2 ? f[2] : "";
-    else if (f[0] == "HEADER") { hal.hasHeader = true; hal.hdrSsid = f[1]; hal.hdrPass = f.size() > 2 ? f[2] : ""; }
+    else if (f[0] == "STORED") hal.stored = f[1];
     else if (f[0] == "SCAN") {
       sed::ScanEntry e;
       memset(&e, 0, sizeof e);
@@ -105,7 +90,8 @@ int main() {
     else if (f[0] == "SCANFAIL") hal.scanFail = f[1] == "1";
     else if (f[0] == "BOOT") {
       delete ctl;
-      hal.connected = hal.ap = false;
+      hal.connected = hal.trying = hal.ap = false;
+      hal.apStarts = 0;
       hal.linkUp = true;
       ctl = new sed::WifiCtl(hal);
       ctl->begin();
@@ -123,8 +109,8 @@ int main() {
     else if (f[0] == "STATE") {
       ctl->handle("WIFI?", out, sizeof out);
       std::cout << out << '\n';
-      std::cout << "ap=" << (ctl->mode() == sed::WifiCtl::AP) << " nvs=" << (hal.nvsHas ? hal.nvsSsid : "-")
-                << " force=" << hal.force << " services=" << hal.services
+      std::cout << "ap=" << hal.ap << " stored=" << (hal.stored.empty() ? "-" : hal.stored)
+                << " apStarts=" << hal.apStarts << " services=" << hal.services
                 << " scanning=" << hal.scanning << " scanStarts=" << hal.scanStarts << " scanEnds=" << hal.scanEnds << '\n';
     }
     std::cout.flush();

@@ -1,4 +1,4 @@
-"""Firmware WiFi logic (host build of wifi_ctl.cpp with a fake radio/NVS/clock). Host results, not hardware."""
+"""Firmware WiFi logic (host build of wifi_ctl.cpp with a fake radio/flash/clock). Host results, not hardware."""
 
 import json
 import subprocess
@@ -30,8 +30,19 @@ class Board:
     def net(self, ssid, password=""):
         self._send("NET", ssid, password)
 
-    def header(self, ssid, password=""):
-        self._send("HEADER", ssid, password)
+    def stored(self, ssid):
+        self._send("STORED", ssid)
+
+    def join(self, ssid, password):
+        """A user join that succeeds."""
+        self.net(ssid, password)
+        assert self.cmd(set_cmd(ssid, password)) == "OK WIFI JOINING"
+        self.advance(3000)
+
+    def drop_and_start_rejoin(self):
+        self.link(False)
+        self.advance(3500)
+        assert self.state()[0]["state"] == "joining"
 
     def boot(self):
         self._send("BOOT")
@@ -74,46 +85,44 @@ def set_cmd(ssid, password):
     return "WIFI SET " + json.dumps({"ssid": ssid, "pass": password})
 
 
-def test_boot_order_matrix(board):
-    board.boot()
+def assert_hotspot_only(board, state="idle"):
     st, x = board.state()
-    assert st["mode"] == "ap" and x["ap"] == "1"                      # nothing configured: own hotspot
-    board.header("HeaderNet", "headerpass1")
-    board.net("HeaderNet", "headerpass1")
-    board.boot()
-    board.advance(8000)
-    st, x = board.state()
-    assert st["mode"] == "sta" and st["ssid"] == "HeaderNet" and x["nvs"] == "-"   # secrets.h joins, nothing saved
-    board.net("Home", "homepass12")
-    board.cmd(set_cmd("Home", "homepass12"))
-    board.advance(8000)
-    board.boot()                                                       # NVS beats secrets.h
-    board.advance(8000)
-    st, _ = board.state()
-    assert st["ssid"] == "Home" and st["saved"] is True
-    board.cmd("WIFI AP")
-    board.advance(500)
-    board.boot()                                                       # forced AP beats NVS and secrets.h
-    st, x = board.state()
-    assert st["mode"] == "ap" and x["force"] == "1" and st["saved"] is True
+    assert st["mode"] == "ap" and st["state"] == state and st["ip"] == "192.168.4.1" and st["ssid"] == ""
+    assert st["saved"] is False and x["ap"] == "1" and x["apStarts"] == "1"
 
 
-def test_set_commits_only_after_a_successful_join(board):
+def test_boot_is_the_hotspot_and_erases_whatever_was_saved(board):
+    board.boot()
+    assert_hotspot_only(board)                                         # already clean board
+    board.stored("OldHome")
+    board.net("OldHome", "homepass12")
+    board.boot()
+    board.advance(60000)                                               # it never joins by itself
+    assert_hotspot_only(board)
+    assert board.state()[1]["stored"] == "-"
+
+
+def test_a_joined_network_is_forgotten_at_power_off(board):
+    board.boot()
+    board.join("Home", "homepass12")
+    st, x = board.state()
+    assert st["mode"] == "sta" and st["ip"] == "192.168.1.50" and st["rssi"] == -55 and st["saved"] is False
+    assert x["ap"] == "1" and x["apStarts"] == "1" and x["stored"] == "-" and x["services"] == "2"
+    board.boot()
+    board.advance(30000)
+    assert_hotspot_only(board)
+
+
+def test_failed_join_leaves_the_hotspot_up_and_can_be_retried(board):
     board.net("Home", "homepass12")
     board.boot()
     assert board.cmd(set_cmd("Home", "wrongpass12")) == "OK WIFI JOINING"
     assert board.cmd(set_cmd("Home", "homepass12")) == "ERR busy"
-    assert board.state()[0]["state"] == "joining"
-    board.advance(40000)                                               # 4 attempts x ~6 s, then the hotspot
-    st, x = board.state()
-    assert st["state"] == "failed" and st["mode"] == "ap" and x["nvs"] == "-"
-    board.boot()                                                       # a reboot after a typo is still reachable
-    assert board.state()[0]["mode"] == "ap"
-    assert board.cmd(set_cmd("Home", "homepass12")) == "OK WIFI JOINING"
-    board.advance(3000)
-    st, x = board.state()
-    assert st["mode"] == "sta" and st["ip"] == "192.168.1.50" and st["rssi"] == -55 and x["nvs"] == "Home"
-    assert x["force"] == "0"
+    assert board.state()[0]["state"] == "joining" and board.state()[1]["ap"] == "1"
+    board.advance(40000)                                               # 4 attempts x ~6 s
+    assert_hotspot_only(board, "failed")
+    board.join("Home", "homepass12")
+    assert board.state()[0]["mode"] == "sta"
 
 
 @pytest.mark.parametrize("ssid, password, reply", [
@@ -146,39 +155,36 @@ def test_unicode_ssid_roundtrips_through_status(board):
     assert st["ssid"] == ssid and st["mode"] == "sta"
 
 
-def test_clear_erases_saved_wifi_and_ap_persists_until_next_set(board):
-    board.net("Home", "homepass12")
+def test_ap_leaves_the_network_and_clear_is_accepted_without_effect(board):
     board.boot()
-    board.cmd(set_cmd("Home", "homepass12"))
-    board.advance(3000)
+    board.join("Home", "homepass12")
     assert board.cmd("WIFI CLEAR") == "OK WIFI CLEARED"
-    assert board.state()[1]["nvs"] == "-"
-    assert board.cmd("WIFI AP") == "OK WIFI AP 192.168.4.1"
-    assert board.state()[0]["mode"] == "sta"                           # switches ~200 ms after the reply
-    board.advance(300)
-    assert board.state()[0]["mode"] == "ap"
-    board.cmd(set_cmd("Home", "homepass12"))
-    board.advance(3000)
-    st, x = board.state()
-    assert st["mode"] == "sta" and x["force"] == "0"
-
-
-def test_link_loss_retries_once_then_falls_back_to_the_hotspot(board):
-    board.net("Home", "homepass12")
-    board.boot()
-    board.cmd(set_cmd("Home", "homepass12"))
-    board.advance(3000)
-    board.link(False)
-    board.advance(60000)
-    assert board.state()[0]["mode"] == "ap"
-    board.boot()                                                       # NVS still has the network
-    board.advance(3000)
+    board.advance(1000)
     assert board.state()[0]["mode"] == "sta"
+    assert board.cmd("WIFI AP") == "OK WIFI AP 192.168.4.1"
+    assert board.state()[0]["mode"] == "sta"                           # leaves ~200 ms after the reply
+    board.advance(30000)
+    assert_hotspot_only(board)
+
+
+def test_link_loss_rejoins_once_then_stays_on_the_hotspot(board):
+    board.boot()
+    board.join("Home", "homepass12")
     board.link(False)
     board.advance(1500)
-    board.link(True)                                                   # short glitch: no mode change
+    board.link(True)                                                   # short glitch: nothing happens
     board.advance(5000)
-    assert board.state()[0]["mode"] == "sta"
+    assert board.state()[0]["state"] == "idle" and board.state()[0]["mode"] == "sta"
+    board.drop_and_start_rejoin()
+    board.link(True)
+    board.advance(8000)
+    assert board.state()[0]["mode"] == "sta" and board.state()[0]["ip"] == "192.168.1.50"
+    board.drop_and_start_rejoin()                                      # a later loss gets its own re-join
+    board.advance(40000)
+    assert_hotspot_only(board, "failed")
+    board.link(True)
+    board.advance(30000)
+    assert_hotspot_only(board, "failed")
 
 
 # ---- WIFI SCAN (host build; auth numbers: 0 open, 1 wpa, 2 wpa2, 3 wpa3, 4 wpa2-wpa3, 5 enterprise, 6 other)
@@ -191,7 +197,7 @@ def scan_result(board, wait=3500):
 
 
 def test_scan_lists_sorted_deduped_without_hidden_in_ap_mode(board):
-    board.boot()                                                  # no credentials: hotspot
+    board.boot()                                                  # hotspot only
     for ssid, rssi, auth in (("Weak", -80, 2), ("Cafe", -60, 0), ("Cafe", -40, 2), ("", -30, 2), ("Uni", -70, 5)):
         board.scan_net(ssid, rssi, 11, auth)
     nets = scan_result(board)
@@ -268,29 +274,25 @@ def test_scan_times_out_when_the_radio_never_finishes(board):
     assert board.line() == "ERR scan-failed"
 
 
-def test_scan_during_boot_time_join_cancels_it_instead_of_busy(board):
-    board.net("Home", "homepass1")
-    board.header("Home", "wrongpass1")
-    board.boot()                                                  # secrets.h join in progress
-    board.advance(1500)
-    assert board.state()[0]["state"] == "joining"
+def test_scan_during_a_rejoin_cancels_it_instead_of_busy(board):
+    board.boot()
+    board.join("Home", "homepass1")
+    board.drop_and_start_rejoin()
     board.scan_net("Cafe", -60, 6, 3)
     assert board.cmd("WIFI SCAN") == "DEFERRED"                   # user intent wins: no ERR busy
-    st, x = board.state()
-    assert st["state"] == "idle" and st["mode"] == "ap" and x["ap"] == "1"
-    board.advance(30000)                                          # the cancelled join never resumes
+    assert_hotspot_only(board)
+    board.link(True)
+    board.advance(30000)                                          # the cancelled re-join never resumes
     assert board.line().startswith("WIFI SCAN [")
-    st, x = board.state()
-    assert st["mode"] == "ap" and st["state"] == "idle"
+    assert_hotspot_only(board)
 
 
-@pytest.mark.parametrize("command", ["WIFI AP", "WIFI CLEAR", set_cmd("Home", "homepass1")])
-def test_other_management_commands_cancel_the_boot_time_join(board, command):
-    board.net("Home", "homepass1")
-    board.header("Home", "homepass1")
+@pytest.mark.parametrize("command", ["WIFI AP", set_cmd("Other", "otherpass1")])
+def test_other_management_commands_cancel_a_rejoin(board, command):
     board.boot()
-    board.advance(500)
-    assert board.cmd(command) != "ERR busy"
+    board.join("Home", "homepass1")
+    board.drop_and_start_rejoin()
+    assert board.cmd(command).startswith("OK WIFI")
 
 
 def test_user_started_join_still_answers_busy_to_scan(board):

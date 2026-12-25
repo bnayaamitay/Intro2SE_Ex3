@@ -79,7 +79,7 @@ class ConnectView(Protocol):
 
 
 class ConnectPresenter:
-    """Find boards, connect, give the board a WiFi network, or ask it to open its own hotspot."""
+    """Find boards, connect, make the board join a WiFi network or leave it."""
 
     def __init__(self, session: BoardSession, provisioner: BoardProvisioner, host_wifi: HostWifi, ui,
                  view: ConnectView, port: int, store: Path | None = None,
@@ -214,7 +214,7 @@ class ConnectPresenter:
                 self.view.show_status(f"Found {len(boards)} board(s).", "ok")
             else:
                 self.view.show_status("No board found on this network. Is it powered and on the same WiFi? "
-                                      "You can also use the board's own hotspot or USB.", "error")
+                                      "You can always use the board's own Wi-Fi instead.", "error")
         self._run(work, done)
 
     def scan(self, via_usb: bool | None = None) -> None:
@@ -281,7 +281,7 @@ class ConnectPresenter:
         self._run(work, done)
 
     def start_hotspot(self, via_usb: bool) -> None:
-        """Ask the board to broadcast its own WiFi."""
+        """Make the board leave the other network; its own WiFi is always on."""
         self.cancel_event.clear()
 
         def work() -> str:
@@ -293,7 +293,7 @@ class ConnectPresenter:
 
         def done(_host) -> None:
             self.view.show_hotspot_card()
-            self.view.show_status(f"The board now broadcasts {AP_SSID}. Join it, then press Connect.", "ok")
+            self.view.show_status(f"The board is on its own Wi-Fi {AP_SSID} only. Join it, then press Connect.", "ok")
         self._run(work, done)
 
     def join_board_hotspot(self) -> None:
@@ -304,15 +304,3 @@ class ConnectPresenter:
     def _hotspot_joined(self) -> None:
         self.view.show_status(f"This computer joined {AP_SSID}. Connecting…", "ok")
         self.session.connect(AP_HOST, self.port)
-
-    def forget_network(self, via_usb: bool) -> None:
-        """Erase the WiFi saved on the board."""
-        self.cancel_event.clear()
-
-        def work() -> None:
-            channel = self._channel(via_usb)
-            try:
-                self.provisioner.forget_network(channel)
-            finally:
-                self._release(channel)
-        self._run(work, lambda _r: self.view.show_status("The board forgot its saved WiFi.", "ok"))

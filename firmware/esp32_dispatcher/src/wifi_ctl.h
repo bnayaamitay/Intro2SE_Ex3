@@ -1,12 +1,16 @@
-// WiFi provisioning logic of the board: boot order, non-blocking join, WIFI* text commands.
+// WiFi logic of the board: always-on hotspot, non-blocking join, WIFI* text commands.
 // Pure logic behind a hardware interface (WifiHal) so the same code runs on the ESP32 and in the
 // host test build (firmware/host/wifi_sim.cpp). See docs/06_protocol_and_esp32.md.
 //
+// The board's own hotspot is started at power-up and is never switched off; joining another network
+// happens next to it (AP+STA). No network is stored: after a power cycle only the hotspot exists.
+//
 //   WIFI?                         -> WIFI {"mode","state","ssid","ip","rssi","saved","host"}
-//   (SET / AP / CLEAR / SCAN cancel a join the board started by itself at boot; ERR busy only for user-started work)
+//   (mode is "sta" while joining or joined, else "ap"; "saved" is always false)
+//   (SET / AP / SCAN cancel the re-join the board started after a link loss; ERR busy only for user-started work)
 //   WIFI SET {"ssid":..,"pass":..} -> OK WIFI JOINING | ERR bad-ssid | ERR bad-pass | ERR bad-json | ERR busy
-//   WIFI AP                       -> OK WIFI AP 192.168.4.1   (persists "force AP" until the next WIFI SET)
-//   WIFI CLEAR                    -> OK WIFI CLEARED          (erases saved credentials)
+//   WIFI AP                       -> OK WIFI AP 192.168.4.1   (leave the joined network)
+//   WIFI CLEAR                    -> OK WIFI CLEARED          (accepted, nothing is stored)
 //   WIFI SCAN                     -> WIFI SCAN [{"ssid","rssi","ch","auth"},...] | ERR busy | ERR scan-failed
 //                                    (deferred: handle() writes an empty reply, pollScanReply() delivers the line
 //                                    when the async scan is done; strongest first, one entry per SSID, no hidden)
@@ -33,20 +37,15 @@ struct ScanEntry {
 struct WifiHal {
   virtual ~WifiHal() {}
   virtual uint32_t millis() = 0;
-  virtual bool loadCreds(char* ssid, char* pass) = 0;          // saved credentials (NVS); false if none
-  virtual void saveCreds(const char* ssid, const char* pass) = 0;
-  virtual void clearCreds() = 0;
-  virtual bool loadForceAp() = 0;
-  virtual void saveForceAp(bool on) = 0;
-  virtual bool headerCreds(const char** ssid, const char** pass) = 0;  // compile-time secrets.h, if any
+  virtual void purgeStored() = 0;                              // erase networks saved by older firmware
   virtual void staDisconnect() = 0;
   virtual void staBegin(const char* ssid, const char* pass) = 0;
   virtual bool staConnected() = 0;
-  virtual void apStart() = 0;
-  virtual void servicesStart() = 0;                            // (re)start TCP server + mDNS after a mode change
+  virtual void apStart() = 0;                                  // called once, at power-up
+  virtual void servicesStart() = 0;                            // TCP server (once) + (re)start mDNS; keeps clients
   virtual int rssi() = 0;
   virtual void ip(char* out, size_t n, bool ap) = 0;
-  // Asynchronous scan (in AP mode the radio must also run the station side so the hotspot stays up).
+  // Asynchronous scan.
   virtual bool scanStart() = 0;                                // false: the radio refused
   virtual int scanPoll() = 0;                                  // -1 still running, -2 failed, else number of results
   virtual bool scanGet(int index, ScanEntry* entry) = 0;
@@ -59,7 +58,7 @@ class WifiCtl {
   enum State { IDLE, JOINING, FAILED };
 
   explicit WifiCtl(WifiHal& hal) : hal_(hal) {}
-  void begin();                                       // boot order: forced AP > saved > secrets.h > AP
+  void begin();                                       // erase stored networks, start the hotspot
   void loop();                                        // call often; never blocks
   // True when `line` is a WIFI command; the reply (no newline) is written to `out`.
   bool handle(const char* line, char* out, size_t n);
@@ -70,12 +69,11 @@ class WifiCtl {
   State state() const { return state_; }
 
  private:
-  enum Source { NVS, HEADER, SET };
   enum Phase { KICK, PAUSE, WAIT };
-  void startJoin(Source src, uint32_t delayMs);
+  void startJoin(bool userJoin, uint32_t delayMs);
   void stepJoin();
-  void toAp();
-  void cancelAutoJoin();
+  void leaveNetwork();
+  void cancelRejoin();
   void status(char* out, size_t n);
   void finishScan(int count);
   void addScanResult(const ScanEntry& e);
@@ -83,14 +81,12 @@ class WifiCtl {
   WifiHal& hal_;
   Mode mode_ = AP;
   State state_ = IDLE;
-  Source src_ = NVS;
+  bool userJoin_ = false;      // the join under way was asked for by WIFI SET
   Phase phase_ = KICK;
   int attempt_ = 0;
   uint32_t phaseAt_ = 0;       // millis() when the current phase ends
   uint32_t lostAt_ = 0;        // millis() when the STA link was first seen down (0 = up)
-  bool retried_ = false;       // already re-joined once after a link loss
-  bool pendingAp_ = false;     // "WIFI AP" replied, switch happens at phaseAt_
-  bool forceAp_ = false;
+  bool pendingLeave_ = false;  // "WIFI AP" replied, the network is left at phaseAt_
   bool joinPending_ = false;   // "WIFI SET" replied, join starts at phaseAt_
   bool scanning_ = false;      // WIFI SCAN running
   bool scanDone_ = false;      // result waiting for pollScanReply()

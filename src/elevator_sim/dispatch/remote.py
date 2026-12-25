@@ -4,7 +4,7 @@ Every contract message is sent as one line of compact JSON (``docs/06_protocol_a
 the ``SimulationConfig`` once, then each ``Request`` (answered by a ``Response``) and
 each ``ElevatorState`` (no answer).  Two extra text commands exist outside the
 contract: ``PING`` and ``SETTINGS`` (project parameters such as the algorithm), and
-``STATS`` for diagnostics.
+``STATS`` for diagnostics. ``EXPLAIN`` / ``SCORES`` fetch the per-car values of a decision for a display.
 
 Transports:
 * ``TcpTransport``        - WiFi TCP socket to the ESP32 (default 192.168.4.1:5005)
@@ -24,7 +24,7 @@ from typing import Callable
 
 from ..config import Settings, SimulationConfig
 from ..contract import ContractConfig, ContractError, ElevatorState, Request, Response
-from .allocator import MODES, Allocator
+from .allocator import MODES, Allocator, CarScore, Decision
 
 
 class ProtocolError(RuntimeError):
@@ -46,6 +46,18 @@ def settings_message(settings: Settings, algorithm: str) -> str:
         "parking": k.enabled, "idle_delay_s": k.idle_delay_s, "demand_window_s": k.demand_window_s,
         "lobby_prior_weight": k.lobby_prior_weight, "mean_weight_kg": settings.passengers.mean_weight_kg,
     })
+
+
+def parse_scores(line: str) -> tuple[CarScore, ...]:
+    """Parse ``SCORES {...}``; anything else (``ERR``, older firmware, a damaged line) gives ``()``."""
+    if not line.startswith("SCORES "):
+        return ()
+    try:
+        cars = json.loads(line[len("SCORES "):])["cars"]
+        return tuple(CarScore(str(eid), *(None if v is None else float(v) for v in (score, marginal, board, arrival)))
+                     for eid, score, marginal, board, arrival in cars)
+    except (ValueError, KeyError, TypeError):
+        return ()
 
 
 class Transport(ABC):
@@ -181,6 +193,8 @@ class RemoteAllocator(Allocator):
         self._executor = executor if executor is not None else InlineExecutor(transport)
         self._inflight: dict[str, Future] = {}
         self._errors: list[BaseException] = []
+        self._explain_sent = False          # what the board was last told (EXPLAIN 1|0)
+        self._explain_ok = False            # the board understood it
         self._fire(self._handshake)
 
     def _handshake(self, transport: Transport) -> None:
@@ -218,15 +232,29 @@ class RemoteAllocator(Allocator):
                 raise ProtocolError(f"config rejected: {ok!r}")
         self._fire(job)
 
+    def _sync_explain(self, transport: Transport) -> None:
+        """Tell the board to record scores only while somebody listens; silent if nobody ever did."""
+        wanted = self.decision_sink is not None
+        if wanted != self._explain_sent:
+            self._explain_ok = transport.request(f"EXPLAIN {int(wanted)}") == "OK EXPLAIN"
+            self._explain_sent = wanted
+
     def begin_request(self, req: Request) -> Future:
         """Start asking the board about ``req``; the matching ``on_request`` returns the answer."""
         line = dumps(req.to_dict())
 
-        def job(transport: Transport) -> Response:
+        def job(transport: Transport) -> tuple[Response, Decision | None]:
+            self._sync_explain(transport)
             t0 = time.perf_counter()
             reply = transport.request(line)
             self.latencies_ms.append((time.perf_counter() - t0) * 1000)
-            return self._parse_response(req, reply)
+            response = self._parse_response(req, reply)
+            if not self._explain_sent:
+                return response, None
+            cars = parse_scores(transport.request("SCORES")) if self._explain_ok else ()
+            source = "host" if isinstance(transport, SubprocessTransport) else "esp32"
+            return response, Decision(req.request_id, req.src, req.dst, self.algorithm, source,
+                                      response.elevator_id, cars)
         future = self._executor.submit(job)
         self._inflight[req.request_id] = future
         return future
@@ -251,7 +279,10 @@ class RemoteAllocator(Allocator):
     def on_request(self, req: Request) -> Response:
         future = self._inflight.pop(req.request_id, None) or self.begin_request(req)
         self._inflight.pop(req.request_id, None)
-        return future.result()
+        response, decision = future.result()
+        if decision is not None and self.decision_sink is not None:
+            self.decision_sink(decision)
+        return response
 
     def on_state(self, state: ElevatorState) -> None:
         line = dumps(state.to_dict())

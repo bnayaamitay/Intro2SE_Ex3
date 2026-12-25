@@ -108,11 +108,27 @@ def test_join_failure_reports_hotspot_fallback():
     assert err.value.code == "join-failed" and "hotspot" in str(err.value)
 
 
-def test_join_over_tcp_drop_goes_straight_to_discovery():
+def test_a_drop_reopens_the_hotspot_and_returns_the_station_address():
+    other = BoardInfo("10.0.0.7", 5005, "PONG other", 1.0)
+    hotspot = BoardInfo("192.168.4.1", 5005, "PONG x", 1.0)
     board = BoardInfo("10.0.0.9", 5005, "PONG x", 3.0)
-    prov, hints = provisioner([board])
-    ch = FakeChannel(["OK WIFI JOINING", ConnectionError("closed")])
-    assert prov.join_network(ch, "Home", "") == board and hints == [None]
+    prov, hints = provisioner([hotspot, other, board])
+    first = _tcp_channel(["OK WIFI JOINING", ConnectionResetError()])
+    last = FakeChannel([status_line(state="joining", ip=""), status_line()])
+    links = [FakeChannel([ConnectionRefusedError()]), FakeChannel(["ERR busy"]), last]
+    assert prov.join_network(first, "Home", "secret123", reopen=lambda: links.pop(0)) == board
+    assert hints == ["10.0.0.9"] and not links and last.sent == ["WIFI?", "WIFI?"]
+
+
+def test_the_hotspot_address_is_never_reported_as_joined():
+    prov, _ = provisioner([BoardInfo("192.168.4.1", 5005, "PONG x", 1.0)])
+    with pytest.raises(TimeoutError, match="cannot reach it"):
+        prov.join_network(FakeChannel(["OK WIFI JOINING", status_line()]), "Home", "secret123")
+    with pytest.raises(TimeoutError, match="result is unknown"):
+        prov.join_network(_tcp_channel(["OK WIFI JOINING", ConnectionError("closed")]), "Home", "secret123")
+    with pytest.raises(BoardError) as err:
+        prov.join_network(FakeChannel(["OK WIFI JOINING", status_line(ip="192.168.4.7")]), "Home", "secret123")
+    assert err.value.code == "subnet-clash" and "direct" in str(err.value)
 
 
 def test_join_times_out_after_30_virtual_seconds_and_rejects_bad_input_without_sending():
@@ -128,15 +144,12 @@ def test_join_times_out_after_30_virtual_seconds_and_rejects_bad_input_without_s
     assert quiet.sent == []
 
 
-def test_join_surfaces_busy_and_hotspot_and_forget_commands():
+def test_join_surfaces_busy_and_leave_command():
     prov, _ = provisioner([])
     with pytest.raises(BoardError) as err:
         prov.join_network(FakeChannel(["ERR busy"]), "Home", "")
     assert err.value.code == "busy"
     assert prov.start_hotspot(FakeChannel(["OK WIFI AP 192.168.4.1"])) == "192.168.4.1"
-    ch = FakeChannel(["OK WIFI CLEARED"])
-    prov.forget_network(ch)
-    assert ch.sent == ["WIFI CLEAR"]
 
 
 # ------------------------------------------------------------------ adapters
@@ -258,7 +271,7 @@ def test_tcp_drop_then_board_joined_but_not_found_says_unreachable():
     prov, _ = provisioner([])
     ch = _tcp_channel(["OK WIFI JOINING", ConnectionResetError()])
     joined = FakeChannel([status_line()])
-    with pytest.raises(TimeoutError, match="cannot reach it"):
+    with pytest.raises(TimeoutError, match="at 10.0.0.9 but this computer cannot reach it"):
         prov.join_network(ch, "Home", "secret123", reopen=lambda: joined)
 
 

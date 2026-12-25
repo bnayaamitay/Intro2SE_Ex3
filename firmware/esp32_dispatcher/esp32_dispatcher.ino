@@ -7,12 +7,12 @@
 // The same protocol is also available on the USB serial port (115200 baud).
 //
 // WiFi (src/wifi_ctl.cpp, driven from loop() without blocking):
-//   boot order: "force AP" flag > credentials saved in NVS > secrets.h (WIFI_SSID) > own access point.
-//   The PC simulator can change this at run time with WIFI SET / WIFI AP / WIFI CLEAR / WIFI? over
-//   USB serial or TCP, so no re-flashing is needed on a new network. WIFI SCAN lists the networks the board sees
-//   (async, 2-4 s, works in AP mode too: the hotspot stays up; the reply comes when the scan is done).
-//   Own access point: SSID "SmartElevator-ESP32", password "elevator123", IP 192.168.4.1, port 5005.
-//   mDNS: smartelevator.local (service _elevator._tcp, port 5005) in both modes.
+//   The board's own access point is started at power-up and stays up the whole time (AP+STA):
+//   SSID "SmartElevator-ESP32", password "elevator123", IP 192.168.4.1, port 5005.
+//   No network is stored; networks saved by older firmware are erased. At run time the PC simulator can make the
+//   board also join a network (WIFI SET), leave it (WIFI AP), query it (WIFI?) and list the networks the board sees
+//   (WIFI SCAN: async, 2-4 s, the reply comes when the scan is done), over TCP or USB serial.
+//   mDNS: smartelevator.local (service _elevator._tcp, port 5005).
 //
 // One TCP client at a time: a second one gets "ERR busy", unless the first has been silent for 8 s.
 // Board: any ESP32 dev module (PlatformIO env esp32dev) or ESP32-C6 (env esp32c6), Arduino-ESP32 core 2.x-4.x.
@@ -20,13 +20,10 @@
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 
 #include "src/protocol.h"
 #include "src/wifi_ctl.h"
-
-#if __has_include("secrets.h")
-#include "secrets.h"
-#endif
 
 #ifndef TCP_PORT
 #define TCP_PORT 5005
@@ -49,10 +46,10 @@ static size_t lineLen = 0;
 static const size_t MGMT_BUF_SIZE = 512;
 static char mgmtBuf[MGMT_BUF_SIZE];
 static size_t mgmtLen = 0;
-static char reply[512];
+static char reply[1536];   // fits a SCORES line for 16 cars
 static const uint32_t CLIENT_IDLE_MS = 8000;
 
-static sed::ProtocolHandler handler;  // twin + planner + JSON pool: ~52 KB static (see docs/06), no heap
+static sed::ProtocolHandler handler;  // twin + planner + JSON pool: ~53 KB static (see docs/06), no heap
 WiFiServer server(TCP_PORT);
 WiFiClient client;
 static uint32_t lastClientRx = 0;
@@ -62,78 +59,46 @@ static uint32_t micros_now() { return (uint32_t)micros(); }
 // ---- WiFi hardware interface for sed::WifiCtl -----------------------------------------------------
 struct EspWifiHal : sed::WifiHal {
   Preferences prefs;
-  bool apUp = false;
+  bool serverUp = false;
   uint32_t millis() override { return ::millis(); }
-  bool loadCreds(char* ssid, char* pass) override {
-    prefs.begin("wifi", true);
-    String s = prefs.getString("ssid", ""), p = prefs.getString("pass", "");
-    prefs.end();
-    if (s.length() == 0) return false;
-    snprintf(ssid, sed::WIFI_SSID_MAX + 1, "%s", s.c_str());
-    snprintf(pass, sed::WIFI_PASS_MAX + 1, "%s", p.c_str());
-    return true;
-  }
-  void saveCreds(const char* ssid, const char* pass) override {
-    prefs.begin("wifi", false);
-    prefs.putString("ssid", ssid);
-    prefs.putString("pass", pass);
-    prefs.end();
-  }
-  void clearCreds() override {
-    prefs.begin("wifi", false);
-    prefs.remove("ssid");
-    prefs.remove("pass");
+  // Networks saved by older firmware (our "wifi" namespace and the WiFi driver's own flash) are erased once.
+  void purgeStored() override {
+    WiFi.persistent(false);
+    prefs.begin("sed", false);
+    if (!prefs.getBool("purged", false)) {
+      Preferences old;
+      old.begin("wifi", false);
+      bool cleared = old.clear();
+      old.end();
+      WiFi.mode(WIFI_STA);   // the driver must be running before it can be restored
+      if (esp_wifi_restore() == ESP_OK && cleared) prefs.putBool("purged", true);
+    }
     prefs.end();
   }
-  bool loadForceAp() override {
-    prefs.begin("wifi", true);
-    bool on = prefs.getBool("forceAp", false);
-    prefs.end();
-    return on;
-  }
-  void saveForceAp(bool on) override {
-    prefs.begin("wifi", false);
-    prefs.putBool("forceAp", on);
-    prefs.end();
-  }
-  bool headerCreds(const char** ssid, const char** pass) override {
-#ifdef WIFI_SSID
-    *ssid = WIFI_SSID;
-    *pass = WIFI_PASSWORD;
-    return true;
-#else
-    (void)ssid; (void)pass;
-    return false;
-#endif
-  }
-  void staDisconnect() override {
-    WiFi.mode(WIFI_STA);
-    WiFi.disconnect();
-    apUp = false;
-  }
+  void staDisconnect() override { WiFi.disconnect(); }
   void staBegin(const char* ssid, const char* pass) override { WiFi.begin(ssid, pass); }
   bool staConnected() override { return WiFi.status() == WL_CONNECTED; }
   void apStart() override {
-    WiFi.disconnect();
-    WiFi.mode(WIFI_AP);
+    WiFi.persistent(false);
+    WiFi.setAutoReconnect(false);
+    WiFi.mode(WIFI_AP_STA);
     WiFi.softAP(AP_SSID, AP_PASSWORD);
-    apUp = true;
   }
-  void servicesStart() override {   // TCP clients do not survive a mode change
-    client.stop();
-    server.begin();
-    server.setNoDelay(true);
+  void servicesStart() override {   // connected TCP clients are kept
+    if (!serverUp) {
+      server.begin();
+      server.setNoDelay(true);
+      serverUp = true;
+    }
     MDNS.end();
     if (MDNS.begin("smartelevator")) MDNS.addService("elevator", "tcp", TCP_PORT);
+    bool station = staConnected();
     char addr[20];
-    bool ap = apUp;
-    ip(addr, sizeof addr, ap);
-    Serial.printf("[wifi] %s IP %s port %d (smartelevator.local)\n", ap ? "AP" : "station", addr, TCP_PORT);
+    ip(addr, sizeof addr, !station);
+    Serial.printf("[wifi] %s IP %s port %d (smartelevator.local)\n", station ? "station" : "AP", addr, TCP_PORT);
   }
-  // Scan: async. In AP mode the station side is switched on (AP+STA) so the hotspot stays up; it stays AP+STA
-  // until the next mode change (harmless, avoids re-configuring a running hotspot).
+  // Scan: async. The radio already runs AP+STA, so the hotspot stays up.
   bool scanStart() override {
-    if (WiFi.getMode() == WIFI_AP) WiFi.mode(WIFI_AP_STA);
     WiFi.scanDelete();
     return WiFi.scanNetworks(true, false, false, 300) != WIFI_SCAN_FAILED;   // async, no hidden, active, 300 ms/channel
   }

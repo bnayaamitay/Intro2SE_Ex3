@@ -20,7 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from ..board.discovery import discover, load_last_known, save_last_known
+from ..board.discovery import AP_HOST, discover, load_last_known, save_last_known
 from ..board.host_wifi import default_host_wifi
 from ..board.provisioner import BoardProvisioner
 from ..board.session import BoardSession, LinkState
@@ -80,7 +80,7 @@ class ElevatorApp:
         self.session = BoardSession(self.ui.post, cfg.remote.host, cfg.remote.port, cfg.remote.timeout_s)
         self.session.add_listener(self._session_changed)
         self.provisioner = BoardProvisioner(
-            lambda hint: discover(self.session.port, hint or load_last_known(self.store)))
+            lambda hint: discover(self.session.port, hint or load_last_known(self.store), skip=[AP_HOST]))
         self.host_wifi = default_host_wifi()
         self.dialog: ConnectDialog | None = None
         self.waiting = False                                 # a request is with the board; sim time stands still
