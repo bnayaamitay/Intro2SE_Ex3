@@ -122,3 +122,51 @@ def test_gui_odd_building_renders(tmp_path):
         root.update()
     finally:
         root.destroy()
+
+
+@pytest.mark.gui
+@pytest.mark.skipif(not _has_display(), reason="no display")
+def test_gui_link_fallback_and_csv_replay(cfg, monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    from pathlib import Path
+    from tkinter import messagebox
+
+    from elevator_sim.gui import app as gui_app
+    errors = []
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: errors.append(a))
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Tk cannot open a window")
+    try:
+        root.geometry("1280x720")
+        from elevator_sim.config import SimulationConfig
+        challenge = Path(__file__).resolve().parents[1] / "challenge"
+        app = gui_app.ElevatorApp(root, SimulationConfig.load(challenge / "four-elevators.config.json"))
+        root.update()
+        assert app.session.summary()[0] == "off" and "local Python" in app.pill.label.cget("text")
+        # a failed connection keeps the local allocator and shows the error
+        import socket
+        import time
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        app.connect("127.0.0.1", port)
+        end = time.time() + 6
+        while time.time() < end and not app.session.error:
+            root.update()
+            app.ui.poll()
+            time.sleep(0.02)
+        assert app.session.summary()[0] == "error" and app.sim.allocator.name == "mci"
+        # CSV replay
+        csv = challenge / "requests.morning.csv"
+        assert app.replay_requests(str(csv))
+        app.sim.advance_to(120)
+        assert len(app.sim.passengers) > 0
+        n = len(errors)
+        assert not app.replay_requests(str(csv) + ".missing") and len(errors) == n + 1
+        app._redraw()
+        root.update()
+    finally:
+        root.destroy()

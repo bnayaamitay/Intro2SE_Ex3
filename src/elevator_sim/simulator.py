@@ -187,6 +187,13 @@ class Simulation:
         t_req = self._pending[0][0] if self._pending else INF
         return min(t_car, t_req)
 
+    def next_request(self) -> Request | None:
+        """The scheduled request that ``step()`` will process next (``None`` if a car event comes first)."""
+        if not self._pending:
+            return None
+        t_car = min((e.next_event_time() for e in self.elevators), default=INF)
+        return self._pending[0][2] if self._pending[0][0] < t_car else None
+
     def step(self) -> bool:
         """Process the single next event. Returns False when nothing is left."""
         t_req = self._pending[0][0] if self._pending else INF

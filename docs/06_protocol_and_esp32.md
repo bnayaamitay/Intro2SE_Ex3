@@ -2,15 +2,72 @@
 
 ## Transport
 
-* **WiFi TCP**, port `5005`. By default the ESP32 starts its own access point: SSID `SmartElevator-ESP32`,
-  password `elevator123`, IP `192.168.4.1`. To join an existing network, copy
-  `firmware/esp32_dispatcher/secrets.example.h` to `secrets.h` and set `WIFI_SSID` / `WIFI_PASSWORD`. After a board reset the router may refuse the first association, so the
-  firmware retries up to 4 times (each attempt: disconnect, 1 s pause, up to 5 s wait, so about 6 s each and about 24 s in total) before falling back to the access point. This was run on a real
+* **WiFi TCP**, port `5005`. The board has two WiFi modes and the PC can switch them at run time (next section):
+  **station** (joins your network, reachable as `smartelevator.local` or by IP) and its own **access point**
+  (SSID `SmartElevator-ESP32`, password `elevator123`, IP `192.168.4.1`). Boot order: a saved "force AP" flag,
+  then credentials saved on the board (NVS), then `secrets.h` (`WIFI_SSID`, optional, see `secrets.example.h`),
+  then the access point. A join tries up to 4 times (each: disconnect, 1 s pause, up to 5 s wait, about 24 s in
+  total) without blocking the main loop, then falls back to the access point. This was run on a real
   ESP32-C6 in station mode: round trip over WiFi averaged 58.13 ms (max 246.65 ms), see `07_results.md`.
-  The board prints its IP on the serial monitor.
-* The same protocol also works over **USB serial** (115200 baud), which helps with debugging.
+* The same protocol also works over **USB serial** (115200 baud). While a TCP client is connected, the serial
+  port accepts only `PING`, `STATS` and `WIFI*` (everything else gets `ERR busy`).
+* **One TCP client at a time.** A second connection gets `ERR busy` and is closed, unless the first one has been
+  silent for 8 s (half-open peer after a WiFi loss), in which case it is replaced. The simulator keeps one
+  link (`BoardSession`), pings every 2 s when idle, and never opens a second connection while it is connected.
 * For tests without hardware, `build/host_dispatcher` speaks the same protocol over stdin/stdout. It
   is built from the same C++ sources (`make native`).
+
+## WiFi setup commands (outside the contract)
+
+The same text lines work over USB serial and TCP. Errors are always `ERR <code> [detail]`; codes: `busy`,
+`bad-cmd`, `bad-json`, `bad-ssid`, `bad-pass`, `scan-failed`, `line-too-long` (the PC adds `join-failed` when a join does not succeed).
+
+| Command | Reply | Notes |
+|---|---|---|
+| `WIFI?` | `WIFI {"mode":"sta\|ap","state":"idle\|joining\|failed","ssid":"..","ip":"..","rssi":-55,"saved":true,"host":"smartelevator.local"}` | no side effects |
+| `WIFI SET {"ssid":"..","pass":".."}` | `OK WIFI JOINING`, `ERR bad-ssid` (0 or over 32 bytes), `ERR bad-pass` (not empty and not 8..63 bytes), `ERR bad-json`, `ERR busy` (already joining) | asynchronous; the reply is sent before the board leaves its hotspot; credentials are saved only after the join succeeds, so a typo never breaks auto-join (state shows `failed`, the board is back on its hotspot) |
+| `WIFI AP` | `OK WIFI AP 192.168.4.1` | switches to the hotspot about 200 ms later and keeps it across reboots until the next `WIFI SET`; saved credentials stay |
+| `WIFI CLEAR` | `OK WIFI CLEARED` | erases saved credentials and the "force AP" flag; no mode change |
+| `WIFI SCAN` | `WIFI SCAN [{"ssid":"..","rssi":-48,"ch":6,"auth":"wpa2"},...]`, `ERR busy`, `ERR scan-failed` | the networks the **board** sees, one line; see below |
+
+SSID and password travel as JSON strings (spaces, quotes and unicode are safe). The PC polls `WIFI?` every second for
+up to 30 s after `WIFI SET`; over TCP on the hotspot the link drops when the board changes network, and the PC then
+looks for it on the new network (last known address, `smartelevator.local`, /24 scan). mDNS (`smartelevator.local`, service `_elevator._tcp`) runs in both modes.
+
+**`WIFI SCAN`** is asynchronous: the firmware starts the radio scan (about 2-4 s, given up after 8 s with
+`ERR scan-failed`), keeps pumping serial/TCP and `loop()`, and writes the reply line to whoever asked when the scan is
+done (the PC waits up to 12 s). It works in both modes: in station mode the link is not disturbed; in hotspot mode
+the radio switches to AP+STA so the hotspot stays up (a TCP client on the hotspot may see a short stall while the radio
+visits the other channels). While a scan runs, `WIFI SCAN`, `WIFI SET` and `WIFI AP` answer `ERR busy`; a scan is
+also refused while a join the user started is under way. A join the board started by itself (at boot from NVS or
+`secrets.h`, or a re-join after a link loss) is different: any `WIFI SET`, `SCAN`, `AP` or `CLEAR` cancels it and the board
+falls back to its hotspot, so a user command is never answered `ERR busy` because of the automatic join.
+**USB note (macOS):** opening the serial port reboots the ESP32-C6 even with DTR/RTS low. The ROM prints a banner
+(`ESP-ROM:...`, `Build:...`, `rst:...`, `SPIWP`, `mode:`, `load:`, `entry`), then the firmware logs `[boot] ... ready`.
+`SerialChannel` waits up to 4 s for that line, then accepts only replies that start with `PONG`, `OK`, `ERR`, `WIFI`,
+`STATS` or `{`; the window opens one USB link and reuses it, so the board reboots once, not per action. On `ERR busy`
+a scan is retried a few times ("board is busy, retrying…"). The list has one entry per SSID (the strongest), sorted by `rssi`, at most 20
+entries, cut so the line stays under 1.8 KB (never in the middle of an entry); hidden networks (empty SSID) and names
+that are not valid UTF-8 are skipped. SSIDs are raw UTF-8 (Hebrew works, up to 32 bytes) with `"`, `\` and control
+characters JSON-escaped. `auth` is one of `open`, `wpa`, `wpa2`, `wpa3`, `wpa2-wpa3`, `enterprise`, `other`.
+Limits: the ESP32-C6 scans 2.4 GHz only (a 5 GHz-only network never appears); open campus networks with a login page
+or client isolation do not work with the board, use a phone hotspot (iPhone: enable *Maximize Compatibility*);
+`enterprise` (WPA-Enterprise, needs a username) cannot be joined, so the GUI greys it out.
+
+### How to give the board a network (from the simulator, **Connect to ESP32…**)
+
+1. **Same Wi-Fi:** the window scans automatically when a USB cable or a live link exists (otherwise press *Scan*,
+   after joining the board's hotspot); pick a network from the list the board sees (signal bars, lock icon; open
+   networks need no password, enterprise ones are greyed out), type the password (*Show* reveals it) and press
+   *Connect board to this Wi-Fi*. *Other network…* is for hidden names only. With a USB cable the commands go
+   over serial; otherwise over TCP to the hotspot (`192.168.4.1`) or the existing link. On success the simulator
+   connects at the board's new address and remembers it.
+2. **Board hotspot:** *Make the board broadcast its own Wi-Fi* (`WIFI AP`), join `SmartElevator-ESP32` from the
+   computer, connect to `192.168.4.1`.
+3. **USB:** same actions over the cable; use it when the board is not on any network yet.
+
+The firmware logic (`src/wifi_ctl.cpp`, behind a small hardware interface) is tested as a host build
+(`build/wifi_sim`, `tests/test_wifi_ctl.py`) with a fake radio, NVS and clock; those are host results, not hardware results.
 
 ## Messages: the class contract, one JSON object per line
 
@@ -77,7 +134,8 @@ the PC sends `SETTINGS` and the config again.
 
 | File | Role |
 |---|---|
-| `esp32_dispatcher.ino` | WiFi AP/STA setup, TCP server, serial console, LED feedback, periodic stats |
+| `esp32_dispatcher.ino` | hardware glue: WiFi/NVS/mDNS interface for `WifiCtl`, TCP server (one client), serial console, LED feedback, periodic stats |
+| `src/wifi_ctl.h/.cpp` | WiFi boot order, non-blocking join state machine, `WIFI*` commands (hardware-independent) |
 | `src/planner.h/.cpp` | Kinematics plus the MCI insertion search. Per-car parameters and served floors |
 | `src/twin.h/.cpp` | Digital twin: motion profiles, car state machine, parking, reconcile |
 | `src/json.h/.cpp` | Small heap-free JSON reader (fixed node pool) |
@@ -92,8 +150,9 @@ Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 c
 ### Flashing with the Arduino IDE
 1. Install the "esp32 by Espressif" board package and select *ESP32 Dev Module*.
 2. Open `firmware/esp32_dispatcher/esp32_dispatcher.ino` and upload it.
-3. Open the serial monitor (115200). You should see `[wifi] AP "SmartElevator-ESP32" IP 192.168.4.1 port 5005`.
-4. Connect the PC to that WiFi and run `python -m elevator_sim esp` (uses `config/settings.json → remote.host`).
+3. Open the serial monitor (115200). With no saved network the board starts its own WiFi `SmartElevator-ESP32`.
+4. Run `python -m elevator_sim gui` and use **Connect to ESP32…** to give the board your WiFi (or join its hotspot), or
+   connect the PC to the hotspot and run `python -m elevator_sim esp` (uses `config/settings.json → remote.host`).
 
 ### Memory and timing budget
 * Static RAM (about 58 KB, was about 131 KB): `ProtocolHandler` ~52 KB (twin ~35 KB incl. the 10 KB planner
@@ -103,7 +162,7 @@ Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 c
 * Overflow is handled safely: a 129th simultaneous passenger gets `ERR capacity full (128 passengers)`
   (nothing is overwritten), a config with more than 512 JSON nodes gets `ERR too many JSON nodes` (a 16-car
   config fits when each car lists up to ~18 floors; use `{"min","max"}` ranges for more), and a line over
-  6 KB gets `ERR line too long`.
+  6 KB gets `ERR line-too-long`.
   Peak use in the repo's scenarios: 18 live passengers, 125 traffic events, 20 stop slots.
 * Work per call: `O(K·n³)` with `n` ≈ 5–15 stops. On the PC host build a decision takes 3–20 µs (measured).
   ESP32 doubles are software-emulated, so we estimate roughly 1–20 ms per decision (not measured on a board), far below what a person

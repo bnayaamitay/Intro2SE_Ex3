@@ -34,7 +34,7 @@ make test                                                    # run the whole tes
 .venv/bin/python -m elevator_sim generate                    # → data/requests.csv (contract format)
 .venv/bin/python -m elevator_sim simulate -r data/requests.csv          # → output/output.csv + metrics.json
 .venv/bin/python -m elevator_sim simulate -r data/requests.csv -t subprocess   # decisions by the C++ build
-.venv/bin/python -m elevator_sim simulate -r data/requests.csv -t tcp --host <board-ip>   # by the real ESP32 board (needs the board; <board-ip> is printed on serial as "[wifi] station IP ..."; 192.168.4.1 only in AP mode)
+.venv/bin/python -m elevator_sim simulate -r data/requests.csv -t tcp --host <board-ip>   # by the real ESP32 board (needs the board; <board-ip> is printed on serial as "[wifi] station IP ...", shown by the GUI's Find boards, or use smartelevator.local; 192.168.4.1 only in AP mode)
 .venv/bin/python -m elevator_sim score output/output.csv     # contract metrics of any team's output
 .venv/bin/python -m elevator_sim benchmark                   # → docs/benchmark_results.md (or: python tools/benchmark.py)
 .venv/bin/python -m elevator_sim -b challenge/four-elevators.config.json simulate -r challenge/requests.morning.csv   # challenge run
@@ -56,9 +56,38 @@ Use another team's building with `-b their_building.json` (any command).
   the real wait and journey time and the prediction error. **My trips** lists every call you made.
 * **Below:** live KPI tiles (average/max wait, average journey, delivered, waiting/riding, traffic
   rate), the event log and a car status table (position, speed, load, door, next stops).
-* **Top bar:** start/pause (space bar), speed ×0.5–×40, algorithm, allocator (*Python twin* /
-  *ESP32 over WiFi* / *ESP32 host build*), background traffic preset, smart parking, and **Snapshot**
-  (saves the building view as SVG).
+* **Top bar:** start/pause (space bar), **Load requests…**, a **More ▾** menu (SVG snapshot, speed presets),
+  speed ×0.5–×40, algorithm, allocator (*Python twin* / *ESP32 over WiFi* / *ESP32 host build*), background
+  traffic preset, smart parking and the simulated clock. The bar wraps onto a second row on a narrow window, so
+  nothing is cut off.
+* **ESP32 link bar (under the top bar):** a status light and text - *Connected to ESP32 (PONG …) · host ·
+  RTT x ms*, *Connecting…*, *Connection to the board was lost*, or *Not connected – using local Python
+  allocator*. **Connect to ESP32…** opens the connection window; everything is managed from there, on any
+  network, with no re-flashing:
+  * **Same Wi-Fi** - no typing of the network name: *Scan* shows the networks the **board** sees (like the macOS
+    Wi-Fi menu: signal bars, lock icon; it scans by itself when the window opens with USB or a live link).
+    Pick one, enter the password (open networks need none; WPA-Enterprise is greyed out, it needs a username)
+    and press *Connect board to this Wi-Fi*; *Other network…* is only for hidden names. The board sees 2.4 GHz
+    only, and open campus Wi-Fi with a login page or device isolation will not work: use a phone hotspot (on
+    iPhone enable *Maximize Compatibility*). The board
+    joins it, saves it only after a successful join (a typo cannot lock you out), and the simulator finds it
+    (last address, `smartelevator.local`, or a scan of this computer's /24) and connects.
+  * **Board hotspot** - *Make the board broadcast its own Wi-Fi* (`SmartElevator-ESP32` / `elevator123`,
+    `192.168.4.1`), then join it from this computer (on macOS the optional *Join it for me* button does it,
+    after a warning that you lose internet meanwhile).
+  * **USB cable** - setup / fallback channel that sends the same commands over serial (`pip install pyserial`
+    once), with the same network picker. The demo itself runs over Wi-Fi.
+  * *Find boards* lists boards (it also shows the one you are connected to), *Forget board's saved Wi-Fi*
+    erases the saved network. The board serves one computer at a time and answers `ERR busy` to a second one.
+  Network and serial work never blocks the window: a request waits for the board's answer while simulated time
+  stands still. If the board is unreachable or the link drops mid-run, an error is shown and the GUI falls
+  back to the local Python allocator and keeps running. `gui -t tcp --host <ip>` connects automatically at
+  start. The app never changes your computer's Wi-Fi except from the explicit, warned button above.
+* **Load requests…:** pick a contract `requests.csv` (for example `challenge/requests.morning.csv`, which needs
+  `-b challenge/four-elevators.config.json`); it is validated, the simulation restarts and the requests are
+  replayed in simulated time. Errors are shown in a dialog.
+* The right column scrolls and the bottom car-status table has scroll bars, so nothing is cut off on small
+  screens.
 
 ## Repository layout
 
@@ -83,7 +112,8 @@ src/elevator_sim/
   dispatch/allocator.py      ★ contract allocator: digital twin + MCI + reconcile
   dispatch/traffic.py        traffic-pattern learning + idle-car parking
   dispatch/remote.py         allocator on the ESP32 / host build (TCP, subprocess)
-  gui/                       app, building_view, kiosk, sprites, theme, svg_export
+  gui/                       app, building_view, kiosk, sprites, theme, svg_export, connect dialog + presenter
+  board/                     link to the ESP32: WIFI protocol, discovery, provisioning, the one shared session
   benchmark.py  cli.py
 firmware/esp32_dispatcher/   Arduino sketch + portable C++ core (planner, twin, json, protocol)
 firmware/host/               the same core compiled for the PC (tests, subprocess transport)

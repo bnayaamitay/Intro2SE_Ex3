@@ -18,7 +18,9 @@ import socket
 import subprocess
 import time
 from abc import ABC, abstractmethod
+from concurrent.futures import Future
 from pathlib import Path
+from typing import Callable
 
 from ..config import Settings, SimulationConfig
 from ..contract import ContractConfig, ContractError, ElevatorState, Request, Response
@@ -140,8 +142,33 @@ def make_transport(cfg: SimulationConfig, kind: str) -> Transport:
     raise ValueError(f"unknown transport {kind!r}")
 
 
+class InlineExecutor:
+    """Runs a job on the calling thread (the plain, blocking way of using a ``Transport``)."""
+
+    def __init__(self, transport: Transport):
+        self.transport = transport
+
+    def submit(self, job: Callable[[Transport], object]) -> Future:
+        future: Future = Future()
+        try:
+            future.set_result(job(self.transport))
+        except Exception as exc:  # noqa: BLE001 - re-raised by ``future.result()``
+            future.set_exception(exc)
+        return future
+
+
 class RemoteAllocator(Allocator):
-    def __init__(self, settings: Settings, transport: Transport, algorithm: str = "mci"):
+    """Allocator on the board.
+
+    With the default ``InlineExecutor`` every call blocks until the board answers (CLI, tests). With
+    an executor such as ``BoardSession`` (``submit(job) -> Future`` running ``job(transport)`` on a
+    worker thread) nothing blocks: ``configure``/``on_state`` are queued in order, errors are kept
+    for ``take_error()``, and ``begin_request`` starts a request whose answer ``on_request`` then
+    returns without waiting.
+    """
+
+    def __init__(self, settings: Settings, transport: Transport | None, algorithm: str = "mci",
+                 executor=None):
         if algorithm not in MODES:
             raise ValueError(f"unknown algorithm {algorithm!r}; choose from {sorted(MODES)}")
         self.name = f"{algorithm}@esp32"
@@ -149,23 +176,68 @@ class RemoteAllocator(Allocator):
         self.algorithm = algorithm
         self.transport = transport
         self.latencies_ms: list[float] = []
+        self.device = ""
+        self.async_mode = executor is not None
+        self._executor = executor if executor is not None else InlineExecutor(transport)
+        self._inflight: dict[str, Future] = {}
+        self._errors: list[BaseException] = []
+        self._fire(self._handshake)
+
+    def _handshake(self, transport: Transport) -> None:
         hello = transport.request("PING")
         if not hello.startswith("PONG"):
             raise ProtocolError(f"unexpected greeting {hello!r}")
         self.device = hello
-        ok = transport.request(settings_message(settings, algorithm))
+        ok = transport.request(settings_message(self.settings, self.algorithm))
         if ok != "OK SETTINGS":
             raise ProtocolError(f"settings rejected: {ok!r}")
 
-    def configure(self, config: ContractConfig) -> None:
-        ok = self.transport.request(dumps(config.to_dict()))
-        if ok != "OK CONFIG":
-            raise ProtocolError(f"config rejected: {ok!r}")
+    def _fire(self, job: Callable[[Transport], object]) -> None:
+        """Queue ``job``; blocking mode waits (and raises), asynchronous mode remembers the error."""
+        future = self._executor.submit(job)
+        if self.async_mode:
+            future.add_done_callback(self._remember_error)
+        else:
+            future.result()
 
-    def on_request(self, req: Request) -> Response:
-        t0 = time.perf_counter()
-        reply = self.transport.request(dumps(req.to_dict()))
-        self.latencies_ms.append((time.perf_counter() - t0) * 1000)
+    def _remember_error(self, future: Future) -> None:
+        exc = future.exception()
+        if exc is not None:
+            self._errors.append(exc)
+
+    def take_error(self) -> BaseException | None:
+        """The first unreported failure of a queued call (asynchronous mode), then forgets it."""
+        return self._errors.pop(0) if self._errors else None
+
+    def configure(self, config: ContractConfig) -> None:
+        line = dumps(config.to_dict())
+
+        def job(transport: Transport) -> None:
+            ok = transport.request(line)
+            if ok != "OK CONFIG":
+                raise ProtocolError(f"config rejected: {ok!r}")
+        self._fire(job)
+
+    def begin_request(self, req: Request) -> Future:
+        """Start asking the board about ``req``; the matching ``on_request`` returns the answer."""
+        line = dumps(req.to_dict())
+
+        def job(transport: Transport) -> Response:
+            t0 = time.perf_counter()
+            reply = transport.request(line)
+            self.latencies_ms.append((time.perf_counter() - t0) * 1000)
+            return self._parse_response(req, reply)
+        future = self._executor.submit(job)
+        self._inflight[req.request_id] = future
+        return future
+
+    def request_state(self, request_id: str) -> str:
+        """``"none"`` (not started), ``"pending"`` or ``"ready"`` for a request begun with ``begin_request``."""
+        future = self._inflight.get(request_id)
+        return "none" if future is None else "ready" if future.done() else "pending"
+
+    @staticmethod
+    def _parse_response(req: Request, reply: str) -> Response:
         if reply.startswith("ERR"):
             raise ProtocolError(f"{req.request_id}: {reply}")
         try:
@@ -176,11 +248,17 @@ class RemoteAllocator(Allocator):
             raise ProtocolError(f"Response for {resp.request_id}, expected {req.request_id}")
         return resp
 
+    def on_request(self, req: Request) -> Response:
+        future = self._inflight.pop(req.request_id, None) or self.begin_request(req)
+        self._inflight.pop(req.request_id, None)
+        return future.result()
+
     def on_state(self, state: ElevatorState) -> None:
-        self.transport.send(dumps(state.to_dict()))
+        line = dumps(state.to_dict())
+        self._fire(lambda transport: transport.send(line))
 
     def stats(self) -> dict[str, int]:
-        reply = self.transport.request("STATS")
+        reply = self._executor.submit(lambda transport: transport.request("STATS")).result()
         if not reply.startswith("STATS"):
             raise ProtocolError(f"unexpected STATS reply {reply!r}")
         return {k: int(v) for k, v in (kv.split("=") for kv in reply.split()[1:])}
@@ -190,4 +268,6 @@ class RemoteAllocator(Allocator):
         return self.stats()["corrections"]
 
     def close(self) -> None:
-        self.transport.close()
+        self._inflight.clear()
+        if not self.async_mode and self.transport is not None:
+            self.transport.close()      # a shared ``BoardSession`` link is closed by its owner

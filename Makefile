@@ -6,11 +6,15 @@ FW_SRC = firmware/esp32_dispatcher/src/planner.cpp firmware/esp32_dispatcher/src
          firmware/esp32_dispatcher/src/twin.cpp firmware/esp32_dispatcher/src/protocol.cpp
 .PHONY: native test test-fast coverage gui benchmark generate simulate clean
 
-native: build/host_dispatcher
+native: build/host_dispatcher build/wifi_sim
 
 build/host_dispatcher: firmware/host/host_dispatcher.cpp $(FW_SRC) firmware/esp32_dispatcher/src/*.h
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ firmware/host/host_dispatcher.cpp $(FW_SRC)
+
+build/wifi_sim: firmware/host/wifi_sim.cpp firmware/esp32_dispatcher/src/wifi_ctl.cpp firmware/esp32_dispatcher/src/wifi_ctl.h
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -o $@ firmware/host/wifi_sim.cpp firmware/esp32_dispatcher/src/wifi_ctl.cpp
 
 test: native
 	$(PY) -m pytest

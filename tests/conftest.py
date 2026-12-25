@@ -94,3 +94,11 @@ def native_binary() -> Path:
     if r.returncode != 0:
         pytest.fail("native build failed:\n" + r.stdout + r.stderr)
     return NATIVE
+
+
+@pytest.fixture(autouse=True)
+def _collect_tk_garbage():
+    """Free destroyed Tk windows on the main thread: the cyclic GC must not run them on a worker thread."""
+    yield
+    import gc
+    gc.collect()
