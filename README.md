@@ -138,7 +138,8 @@ src/elevator_sim/
   generator.py               Poisson request generator + presets
   io_formats.py              requests.csv / output.csv / metrics.json
   dispatch/planner.py        ★ the allocation method (evaluate + best insertion)
-  dispatch/allocator.py      ★ contract allocator: digital twin + MCI + reconcile
+  dispatch/allocator.py      ★ contract allocator: digital twin + MCI
+  dispatch/sync.py           keeps the twin in line with the reports (late, lost, silent cars)
   dispatch/traffic.py        traffic-pattern learning + idle-car parking
   dispatch/remote.py         allocator on the ESP32 / host build (TCP, subprocess)
   gui/                       app, building_view, kiosk, sprites, theme, svg_export, connect dialog + presenter

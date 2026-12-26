@@ -1,5 +1,7 @@
 """Car behaviour: contract reports, door cycle, served floors, capacity / left behind."""
 
+from dataclasses import replace
+
 import pytest
 
 from elevator_sim.contract import ElevatorState
@@ -89,11 +91,14 @@ def test_initial_floor_from_contract():
 
 
 def test_full_car_leaves_people_who_call_again():
-    """Weight limit below what the planner assumed -> contract section 9 re-request."""
+    """Heavier people than the planner assumed -> contract section 9 re-request.
+
+    The planner keeps a margin for normal weight differences, so the weights here differ much more."""
     found = False
     for seed in range(30):
-        b = building(elevators=[elevator("E1", weight=150, persons=5)], seed=seed)
+        b = building(elevators=[elevator("E1", weight=190, persons=5)], seed=seed)
         cfg = make_cfg(b, parking=False)
+        cfg = cfg.with_overrides(passengers=replace(cfg.passengers, weight_stddev_kg=40.0))
         _, res, _ = run_sim(cfg, reqs((0.0, 0, 9), (0.0, 0, 9), (0.1, 0, 8)))
         left = [p for p in res.passengers if p.state == PassengerState.LEFT_BEHIND]
         if not left:

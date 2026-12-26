@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Mapping
@@ -55,7 +56,8 @@ class ObjectiveConfig:
     ride_weight: float = 1.0
     fairness_threshold_s: float = 60.0
     fairness_weight: float = 0.05
-    route_end_weight: float = 0.5
+    route_end_weight: float = 0.1         # look-ahead: cost per second until the route ends ...
+    route_end_load_weight: float = 0.2    # ... plus this much per (call per minute per car)
 
 
 @dataclass(frozen=True)
@@ -66,9 +68,13 @@ class ConstraintConfig:
 @dataclass(frozen=True)
 class ParkingConfig:
     enabled: bool = True
-    idle_delay_s: float = 3.0
+    idle_delay_s: float = 0.0
     demand_window_s: float = 600.0
     lobby_prior_weight: float = 1.0
+    uniform_prior_weight: float = 0.2     # prior demand at every floor, in calls
+    unavailable_prob: float = 0.3         # chance that the nearest car cannot take the next call
+    busy_weight: float = 0.5              # share of a busy car's remaining work that counts as delay
+    min_gain_s: float = 0.2               # move only if the expected response time drops by more
 
 
 @dataclass(frozen=True)
@@ -222,9 +228,19 @@ class SimulationConfig:
         return len(self.floors)
 
     def capacity(self, e: ElevatorSpec) -> int:
-        """Persons the planner may load: limited by max_persons and by max weight."""
+        """Persons of average weight the car can hold: limited by max_persons and by max weight."""
         by_weight = int(e.max_weight_kg // self.passengers.mean_weight_kg)
         return max(1, min(e.max_persons, by_weight))
+
+    def safe_capacity(self, e: ElevatorSpec) -> int:
+        """Persons to plan for: ``n`` people stay below max weight with about 98 % probability.
+
+        Their total weight is about n*m with standard deviation 0.16*m*sqrt(n); two deviations are kept free."""
+        mean = self.passengers.mean_weight_kg
+        n = e.max_persons
+        while n > 1 and n * mean + 0.32 * mean * math.sqrt(n) > e.max_weight_kg:
+            n -= 1
+        return n
 
     traffic = property(lambda self: self.settings.traffic)
     passengers = property(lambda self: self.settings.passengers)
@@ -254,8 +270,12 @@ class SimulationConfig:
         o = d.objective
         _check(o.wait_weight >= 0 and o.ride_weight >= 0, "objective weights must be >= 0")
         _check(o.fairness_weight >= 0 and o.fairness_threshold_s >= 0, "fairness params must be >= 0")
-        _check(o.route_end_weight >= 0, "route_end_weight must be >= 0")
-        _check(d.parking.idle_delay_s >= 0 and d.parking.demand_window_s > 0, "parking params invalid")
+        _check(o.route_end_weight >= 0 and o.route_end_load_weight >= 0, "route_end weights must be >= 0")
+        k = d.parking
+        _check(k.idle_delay_s >= 0 and k.demand_window_s > 0, "parking params invalid")
+        _check(k.lobby_prior_weight >= 0 and k.uniform_prior_weight >= 0, "parking prior weights must be >= 0")
+        _check(0 <= k.unavailable_prob < 1, "parking.unavailable_prob must be in [0,1)")
+        _check(k.busy_weight >= 0 and k.min_gain_s >= 0, "parking.busy_weight and min_gain_s must be >= 0")
         s = self.sensors
         _check(0 <= s.door_obstruction_probability <= 1, "sensors.door_obstruction_probability must be in [0,1]")
         _check(s.position_noise_floors >= 0 and s.speed_noise >= 0, "sensor noise must be >= 0")

@@ -6,7 +6,8 @@ Responsibilities that the contract leaves to the building side live here:
 
 * **car controller** - once a car is chosen, the car orders its own stops
   (cheapest insertion into its plan, the same model the MCI algorithm uses);
-* **building management** - idle cars park where demand is expected;
+* **building management** - idle cars park where demand is expected, and are
+  reconsidered after every assignment;
 * **randomness** - every person's boarding time and weight are drawn from the
   contract ``seed`` *in request order*, so all algorithms face identical passengers.
 
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING, Callable, Iterable
 
 from .config import SimulationConfig
 from .contract import ContractError, ElevatorState, Request, validate_request, validate_response
-from .dispatch.planner import MODE_MARGINAL, PlannerParams, best_insertion, to_internal
+from .dispatch.planner import MODE_MARGINAL, PlannerParams, best_insertion, plan_end_time, to_internal
 from .dispatch.traffic import ParkingPolicy, TrafficAnalyzer
 from .elevator import Elevator, StopRecord
 from .metrics import Metrics, compute_metrics
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
 
 INF = math.inf
 REPORT_PHASES = (CarPhase.DOOR_OPENING, CarPhase.MOVING, CarPhase.IDLE)
+MAX_REPARK = 8              # cars whose parking floor is decided again after one call (bounds the board's work)
 
 
 @dataclass
@@ -87,7 +89,9 @@ class Simulation:
                           for i in range(len(cfg.elevators))]
         self.params = PlannerParams.all_from_config(cfg)
         self.traffic = TrafficAnalyzer.from_config(cfg)
-        self._parking = ParkingPolicy(self.traffic)
+        self._parking = ParkingPolicy(self.traffic, cfg)
+        self.auto_park = True       # a twin turns this off when the real building does not park
+        self.expect_report: Callable[[int, float], None] | None = None      # twin: a real car should report now
         self.now = 0.0
         self.passengers: dict[int, Passenger] = {}
         self.by_request_id: dict[str, Passenger] = {}
@@ -98,7 +102,6 @@ class Simulation:
         self._next_pid = 0
         self._auto_id = 0
         self.listeners: list[Callable[[SimEvent], None]] = []
-        self.park_targets: dict[int, int] = {}
         self._recall: dict[int, list[Passenger]] = {}
         self.last_request_time = 0.0
         if allocator is not None:
@@ -168,12 +171,35 @@ class Simulation:
             self.add_request(again, p.interactive, first)
 
     def on_idle(self, car: Elevator, t: float) -> None:
-        self.park_targets.pop(car.car_id, None)
-        floor = self._parking.choose(car.car_id, self.view(), self.park_targets, car.served)
-        if floor is not None:
-            self.park_targets[car.car_id] = floor
-            car.park(floor, t)
-            self._emit(SimEvent("park", t, car.car_id, floor=floor))
+        if self.auto_park:
+            self.try_park(car)
+
+    # ---------------------------------------------------------- parking
+    def try_park(self, car: Elevator) -> bool:
+        """Send a car without stops to a better waiting floor, if there is one. Returns True if it moves."""
+        others = [(e.car_id, *self.next_free(e)) for e in self.elevators if e is not car]
+        floor = self._parking.choose(car.car_id, self.next_free(car)[0], others, self.now)
+        if floor is None:
+            return False
+        car.park(floor, self.now)
+        self._emit(SimEvent("park", self.now, car.car_id, floor=floor))
+        return True
+
+    def next_free(self, car: Elevator) -> tuple[int, float]:
+        """(floor, seconds from now) where and when ``car`` has nothing left to do."""
+        if car.plan:
+            snap = car.snapshot(self.now)
+            end = plan_end_time(snap, to_internal(snap.plan), self.params[car.car_id], self.now)
+            return car.plan[-1].floor, end - self.now
+        return (car.floor if car.park_target is None else car.park_target), 0.0
+
+    def repark_others(self, busy_id: int) -> list[Elevator]:
+        """After an assignment to ``busy_id``: decide again where the free cars wait. Returns the cars sent off."""
+        if not self.auto_park:
+            return []
+        free = [e for e in self.elevators
+                if e.car_id != busy_id and e.park_delay is not None and not e.plan and e.park_check_at is None]
+        return [e for e in free[:MAX_REPARK] if self.try_park(e)]
 
     # ------------------------------------------------------------- core
     def view(self) -> BuildingView:
@@ -181,6 +207,10 @@ class Simulation:
                for pid, p in self.passengers.items()
                if p.state in (PassengerState.WAITING, PassengerState.RIDING)}
         return BuildingView(self.now, tuple(e.snapshot(self.now) for e in self.elevators), pax)
+
+    def live_passengers(self) -> int:
+        """People waiting for a car or riding in one."""
+        return sum(p.state in (PassengerState.WAITING, PassengerState.RIDING) for p in self.passengers.values())
 
     def next_event_time(self) -> float:
         t_car = min((e.next_event_time() for e in self.elevators), default=INF)
@@ -217,6 +247,8 @@ class Simulation:
             car.on_event(self.now, self)
             if car.phase != before and car.phase in REPORT_PHASES:
                 self._report(car)            # arrival, departure, idle
+                if self.expect_report is not None and (car.plan or before == CarPhase.DOOR_CLOSING):
+                    self.expect_report(car.car_id, self.now)     # (parking moves are only predictions)
             if before == CarPhase.DOOR_CLOSING and car.phase in (CarPhase.MOVING, CarPhase.IDLE) \
                     and car.car_id in self._recall:
                 self._flush_recalls(car)     # people left behind call again
@@ -246,6 +278,11 @@ class Simulation:
         self.traffic.record(req.time_s, req.src, req.dst)
         return p
 
+    def look_ahead_weight(self) -> float:
+        """Cost of one second of route: occupied cars are scarcer when more calls arrive per car."""
+        o = self.cfg.dispatcher.objective
+        return o.route_end_weight + o.route_end_load_weight * self.traffic.calls_per_min(self.now) / len(self.elevators)
+
     def admit(self, p: Passenger, car_id: int) -> None:
         """Car controller: the chosen car inserts the passenger into its own stop plan."""
         car = self.elevators[car_id]
@@ -254,13 +291,12 @@ class Simulation:
         view = self.view()
         snap = view.cars[car_id]
         res = best_insertion(snap, to_internal(snap.plan), view.passengers[p.pid], view.passengers,
-                             self.params[car_id], self.now, MODE_MARGINAL)
+                             self.params[car_id], self.now, MODE_MARGINAL, self.look_ahead_weight())
         if res is None:
             raise ContractError(f"{spec.id} cannot serve {p.src}->{p.target}")
         p.car_id = car_id
         p.predicted_wait = res.predicted_board - p.request_time
         p.predicted_journey = res.predicted_arrival - p.request_time
-        self.park_targets.pop(car_id, None)
         car.insert(p, res.spec, self.now, self)
 
     def _process_request(self, req: Request, interactive: bool, first: float | None) -> Passenger:
@@ -272,7 +308,9 @@ class Simulation:
         self.admit(p, car_id)
         self.events.append(OutputEvent(req.request_id, req.time_s, req.src, req.dst, spec.id, "ASSIGN", req.src))
         self._emit(SimEvent("request", self.now, car_id, passenger=p, floor=req.src))
-        self._report(self.elevators[car_id])
+        moved = self.repark_others(car_id)
+        for car in [self.elevators[car_id], *moved]:
+            self._report(car)
         return p
 
     def _report(self, car: Elevator) -> None:

@@ -6,7 +6,7 @@ import pytest
 
 from elevator_sim.dispatch import allocator as allocator_module
 from elevator_sim.dispatch import create_allocator
-from elevator_sim.dispatch.planner import TIE_EPS, best_insertion, to_internal
+from elevator_sim.dispatch.planner import TIE_EPS, best_insertion, brute_force_insertion, to_internal
 from elevator_sim.dispatch.remote import SubprocessTransport, dumps, parse_scores, settings_message
 from elevator_sim.generator import RequestGenerator, with_preset
 from elevator_sim.io_formats import write_output
@@ -36,13 +36,16 @@ def traffic(cfg):
 def test_python_values_match_a_brute_force(cfg_random, tmp_path, monkeypatch, algorithm):
     original, expected = allocator_module.choose_car, []
 
-    def spy(view, pv, params, mode, only=None, trace=None):
-        if trace is not None:
-            results = {c.car_id: best_insertion(c, to_internal(c.plan), pv, view.passengers, params[c.car_id],
-                                                view.now, mode)
-                       for c in view.cars if only is None or c.car_id == only}
-            expected.append({i: r for i, r in results.items() if r is not None})
-        return original(view, pv, params, mode, only, trace)
+    def spy(view, pv, params, mode, only=None, trace=None, mu=0.0, skip=()):
+        results = {}
+        for c in view.cars:
+            if c.car_id not in skip and (only is None or c.car_id == only):
+                problem = (c, to_internal(c.plan), pv, view.passengers, params[c.car_id], view.now, mode, mu)
+                results[c.car_id], brute = best_insertion(*problem), brute_force_insertion(*problem)
+                assert results[c.car_id].spec == brute.spec
+                assert results[c.car_id].score == pytest.approx(brute.score, rel=0, abs=1e-9)
+        expected.append(results)
+        return original(view, pv, params, mode, only, trace, mu, skip)
     monkeypatch.setattr(allocator_module, "choose_car", spy)
     cfg = traffic(cfg_random)
     _, decisions = run(cfg, algorithm, "none", tmp_path / "out.csv", True)

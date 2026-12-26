@@ -8,7 +8,6 @@ import pytest
 
 from elevator_sim.config import SimulationConfig
 from elevator_sim.contract import ContractError
-from elevator_sim.dispatch import TwinAllocator
 from elevator_sim.dispatch.traffic import ParkingPolicy, TrafficAnalyzer
 from elevator_sim.generator import PRESETS, RequestGenerator, with_preset
 from elevator_sim.io_formats import (
@@ -21,7 +20,6 @@ from elevator_sim.io_formats import (
     write_output,
     write_requests,
 )
-from elevator_sim.simulator import Simulation
 
 from .conftest import building, elevator, make_cfg, run_sim
 
@@ -80,8 +78,8 @@ def test_stop_rows_on_reference_data(tmp_path):
     _, res, _ = run_sim(cfg, rq)
     write_output(tmp_path / "o.csv", res)
     stops = [r for r in read_output(tmp_path / "o.csv") if r["event"] == "STOP"]
-    assert sum(res.metrics.stops_per_car) == len(res.stops) == 447
-    assert len(stops) >= 447
+    assert sum(res.metrics.stops_per_car) == len(res.stops) == 475       # allocation v2 (447 before)
+    assert len(stops) >= 475
 
 
 # ----------------------------------------------------------------- generator
@@ -139,23 +137,28 @@ def test_traffic_window_expires_old_calls():
 
 
 def test_parking_spreads_idle_cars(cfg):
-    sim = Simulation(cfg, TwinAllocator(cfg.settings))
-    pol = ParkingPolicy(sim.traffic)
-    spread = pol.choose(0, sim.view(), {})
+    # the policy no longer reads the view: it gets where every other car will be free, and how soon
+    pol = ParkingPolicy(TrafficAnalyzer.from_config(cfg), cfg)
+    spread = pol.choose(0, 0, [(1, 0, 0.0), (2, 0, 0.0), (3, 0, 0.0)], 0.0)
     assert spread is not None and spread > 0             # four cars at the lobby: spread out
-    assert pol.choose(0, sim.view(), {1: 19, 2: 19, 3: 19}) is None   # lobby is covered by car 0
+    top = [(1, 19, 0.0), (2, 19, 0.0), (3, 19, 0.0)]
+    assert pol.choose(0, 0, top, 0.0) is None            # lobby is covered by car 0
 
 
 def test_parking_follows_demand_and_served_floors(cfg):
-    sim = Simulation(cfg, TwinAllocator(cfg.settings))
-    for i in range(40):
-        sim.traffic.record(i, 15, 0)
-    sim.now = 40
-    pol = ParkingPolicy(sim.traffic)
-    floor = pol.choose(3, sim.view(), {0: 0, 1: 0, 2: 0})
+    def choose(c, hot_floor):                            # served floors now come from the building
+        traffic = TrafficAnalyzer.from_config(c)
+        for i in range(40):
+            traffic.record(i, hot_floor, 0)
+        return ParkingPolicy(traffic, c).choose(3, 0, [(0, 0, 0.0), (1, 0, 0.0), (2, 0, 0.0)], 40.0)
+
+    floor = choose(cfg, 15)
     assert floor is not None and abs(floor - 15) <= 1
-    low = pol.choose(3, sim.view(), {0: 0, 1: 0, 2: 0}, frozenset(range(0, 8)))
-    assert low is not None and low < 8
+    low_rise = make_cfg(building(elevators=[*(elevator(f"E{i + 1}") for i in range(3)),
+                                            elevator("LOW", {"min": 0, "max": 7})]))
+    low = choose(low_rise, 7)
+    assert low is not None and abs(low - 7) <= 1
+    assert choose(low_rise, 15) is None                  # moving closer does not help: it cannot serve floor 15
 
 
 def test_stop_time_is_door_open_instant(tmp_path):

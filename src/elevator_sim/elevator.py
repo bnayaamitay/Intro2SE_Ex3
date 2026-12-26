@@ -139,12 +139,11 @@ class Elevator:
         self._on_plan_changed(now, hooks)
 
     def park(self, floor: int, now: float) -> None:
-        """Send an idle car to wait at ``floor`` (pre-empted by any assignment)."""
-        if self.plan or self.phase != CarPhase.IDLE:
+        """Send a car without stops to wait at ``floor``, also when it is already on its way to another
+        parking floor (pre-empted by any assignment)."""
+        if self.plan:
             return
         self.park_check_at = None
-        if floor == self.floor:
-            return
         self.park_target = floor
         self._start_motion(now, floor)
 
