@@ -51,21 +51,46 @@ export const MODES = {
   round_robin: { chip: "Round robin: cars take turns", unit: "cost" },
 };
 
+// The smallest round number (0.5, 1, 2, 5, 10, ...) that holds every gap: the full width of a bar.
+export function barScale(gap) {
+  for (let decade = 1; ; decade *= 10) {
+    const step = [0.5, 1, 2, 5].map((s) => s * decade).find((s) => s >= gap);
+    if (step !== undefined) return step;
+  }
+}
+
+// How much a car is behind the winner, from the values as shown (one decimal).
+function gapTo(car, winner) {
+  if (car.score === null || !winner) return null;
+  return Number(car.score.toFixed(1)) - Number(winner.score.toFixed(1));
+}
+
+function gapText(car, gap) {
+  if (gap === null) return "";
+  if (car.winner) return "best";
+  if (Math.abs(gap) < 0.05) return "equal";
+  return `${gap > 0 ? "+" : "−"}${Math.abs(gap).toFixed(1)}`;
+}
+
 // Cards (one per car) and one sentence, built only from the reported values.
 export function describeDecision(d) {
   const scored = d.cars.filter((c) => c.score !== null);
-  const worst = Math.max(...scored.map((c) => Math.abs(c.score)), 1e-9);
+  const winner = scored.find((c) => c.id === d.winner);
   const unit = (MODES[d.mode] || MODES.mci).unit;
-  const cards = d.cars.map((c) => ({
+  const gaps = d.cars.map((c) => gapTo(c, winner));
+  const compared = winner && scored.length > 1;
+  const scale = compared ? barScale(Math.max(...gaps.map((g) => Math.abs(g ?? 0)))) : null;
+  const cards = d.cars.map((c, i) => ({
     id: c.id,
     winner: c.id === d.winner,
     eligible: c.score !== null,
     value: c.score === null ? (d.mode === "round_robin" ? "not its turn" : "not eligible") : c.score.toFixed(1),
     unit: c.score === null ? "" : unit,
-    fraction: c.score === null ? 0 : Math.max(0.03, Math.abs(c.score) / worst),
+    fraction: scale && gaps[i] !== null ? Math.min(1, Math.abs(gaps[i]) / scale) : 0,
+    gapText: gapText({ winner: c.id === d.winner }, gaps[i]),
     detail: c.score === null ? "" : `wait ${fmtSeconds(c.wait)} · arrives ${fmtSeconds(c.journey)}`,
   }));
-  return { cards, sentence: sentence(d, scored) };
+  return { cards, sentence: sentence(d, scored), scale, unit };
 }
 
 // Returns [plain or emphasised parts]; emphasised parts are wrapped in an array.

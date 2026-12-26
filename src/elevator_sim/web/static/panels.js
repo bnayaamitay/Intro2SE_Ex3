@@ -18,15 +18,18 @@ const text = (id, value) => {
 
 // ------------------------------------------------------------------ decision board
 export function emptyBoard() {
-  for (const id of ["d-request", "d-mode", "d-source", "d-skipped"]) text(id, "");
+  for (const id of ["d-request", "d-mode", "d-source", "d-skipped", "d-scale"]) text(id, "");
   text("d-route", "Waiting for the first call");
+  $("board").classList.add("idle");
   $("d-cars").classList.remove("dense");
-  $("d-cars").replaceChildren(el("div", "board-empty", "Every elevator is priced here the moment a call arrives"));
+  $("d-cars").replaceChildren();
   text("d-sentence", "Press play, load a request file, or pick a floor to make a call.");
 }
 
 export function showDecision(d, carIds, skipped) {
-  const { cards, sentence } = describeDecision(d);
+  const { cards, sentence, scale, unit } = describeDecision(d);
+  $("board").classList.remove("idle");
+  text("d-scale", scale ? `Bar = gap to winner · full width = +${scale} ${unit}` : "");
   text("d-request", d.request);
   text("d-route", `Floor ${d.src} → ${d.dst}`);
   text("d-mode", (MODES[d.mode] || MODES.mci).chip);
@@ -49,8 +52,8 @@ function carCard(card, color, index, count) {
   const fill = el("span", "bar-fill");
   fill.style.transitionDelay = `${index * Math.min(90, 500 / count)}ms`;
   const node = el("div", `car-card${card.eligible ? "" : " off"}`,
-    el("div", "", el("b", "", card.id), el("span", "tag", "WINNER"), value),
-    el("span", "bar-track", fill),
+    el("div", "car-head", el("b", "", card.id), el("span", "tag", "WINNER"), value),
+    el("div", "gap", el("span", "bar-track", fill), el("span", "gap-value", card.gapText)),
     el("div", "detail", card.detail || "cannot serve this trip"));
   node.style.setProperty("--car", color);
   requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.transform = `scaleX(${card.fraction})`; }));
@@ -62,7 +65,7 @@ function carCard(card, color, index, count) {
 export function buildFleet(cars) {
   $("fleet").classList.toggle("compact", cars.length > 6);
   $("fleet").replaceChildren(...cars.map((car, i) => {
-    const node = el("div", "", el("b", "", car.id), el("span", ""), el("strong", ""), el("small", ""));
+    const node = el("div", "", el("b", "", car.id), el("span", ""), el("strong", ""), el("small", ""), el("i", "", el("u", "")));
     node.style.setProperty("--car", carColor(i));
     return node;
   }));
@@ -71,7 +74,8 @@ export function buildFleet(cars) {
 export function updateFleet(cars) {
   [...$("fleet").children].forEach((node, i) => {
     const car = cars[i];
-    const [, where, load, next] = node.children;
+    const [, where, load, next, meter] = node.children;
+    meter.firstChild.style.transform = `scaleX(${Math.min(1, car.load / car.cap)})`;
     const floor = Math.round(car.y);
     const arrow = car.dir > 0 ? "▲" : car.dir < 0 ? "▼" : "";
     const set = (target, value) => { if (target.textContent !== value) target.textContent = value; };

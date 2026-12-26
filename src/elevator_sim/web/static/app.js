@@ -102,9 +102,7 @@ function onHello(data) {
 
 function layoutScene() {
   const view = $("viewport");
-  const metrics = document.querySelector(".metrics");
-  scene.resize(view.clientWidth, view.clientHeight,
-    { left: 172, right: metrics.offsetParent ? 132 : 12, top: 4, bottom: 52 });
+  scene.resize(view.clientWidth, view.clientHeight, { left: 156, right: 10, top: 6, bottom: 46 });
 }
 
 function onState(next) {

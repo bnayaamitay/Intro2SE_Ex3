@@ -6,6 +6,8 @@ const HOTSPOT = "192.168.4.1";
 let post, toast, link = null, sim = null, picked = null, confirmed = null, autoScanned = false, autoFound = false;
 
 const send = (op, body = {}) => post("/api/board", { op, ...body }).catch((error) => toast(error.message));
+const lockIcon = () => $("lock-icon").content.firstElementChild.cloneNode(true);
+
 const text = (id, value) => { if ($(id).textContent !== value) $(id).textContent = value; };
 
 export function openSheet() {
@@ -117,7 +119,7 @@ function renderNetworks() {
   $("cn-list").replaceChildren(...link.networks.map((net) => {
     const bars = el("span", "signal", ...[1, 2, 3, 4].map((n) => el("i", n <= net.bars ? "lit" : "")));
     const row = el("button", net.ssid === picked ? "on" : "", el("span", "ssid", net.ssid),
-      el("span", "lock", net.joinable ? (net.open ? "Open" : "🔒") : "Needs username"), bars);
+      el("span", "lock", net.joinable ? (net.open ? "Open" : lockIcon()) : "Needs username"), bars);
     row.type = "button";
     row.disabled = !net.joinable || link.busy;
     row.addEventListener("click", () => {

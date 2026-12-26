@@ -54,3 +54,17 @@ print(JSON.stringify([cards.map((c) => c.winner), cards[2].value, text.includes(
 ''', encoding="utf-8")
     out = subprocess.run([str(JSC), "-m", str(script)], capture_output=True, text=True, timeout=30, check=True)
     assert out.stdout.strip() == '[[false,true,false],"not eligible",true,"a",null,"c",1,"07:01:01",1]'
+
+
+@pytest.mark.skipif(not JSC.exists(), reason="no JavaScript engine")
+def test_bars_show_the_gap_to_the_winner(tmp_path):
+    script = tmp_path / "gaps.mjs"
+    script.write_text(f'''
+import * as vm from "{STATIC / 'viewmodel.js'}";
+const car = (id, score) => ({{ id, score, wait: 1, journey: 2 }});
+const d = {{ mode: "mci", winner: "E2", cars: [car("E1", 60.8), car("E2", 60.3), car("E3", null)] }};
+const {{ cards, scale }} = vm.describeDecision(d);
+print(JSON.stringify([scale, cards.map((c) => c.gapText), cards[1].fraction, vm.barScale(12.9), vm.barScale(0)]));
+''', encoding="utf-8")
+    out = subprocess.run([str(JSC), "-m", str(script)], capture_output=True, text=True, timeout=30, check=True)
+    assert out.stdout.strip() == '[0.5,["+0.5","best",""],0,20,0.5]'

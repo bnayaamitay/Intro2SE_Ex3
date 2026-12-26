@@ -34,7 +34,7 @@
 
 <main>
   <div class="stage">
-    <section id="board" class="glass board" aria-live="polite">
+    <section id="board" class="board idle" aria-live="polite">
       <div class="board-head">
         <span class="eyebrow">Decision</span>
         <strong id="d-request" class="d-request"></strong>
@@ -45,19 +45,15 @@
         <span id="d-source" class="source"></span>
       </div>
       <div id="d-cars" class="d-cars"></div>
-      <p id="d-sentence" class="d-sentence">Press play, load a request file, or pick a floor to make a call.</p>
+      <div class="board-foot">
+        <p id="d-sentence" class="d-sentence">Press play, load a request file, or pick a floor to make a call.</p>
+        <span id="d-scale" class="d-scale"></span>
+      </div>
     </section>
 
     <div id="viewport" class="viewport">
       <canvas id="scene" aria-label="3D view of the building"></canvas>
       <aside id="fleet" class="fleet" aria-label="Elevators"></aside>
-      <aside class="metrics" aria-label="Live results">
-        <div><small>Average wait</small><strong id="m-wait">–</strong></div>
-        <div><small>Average journey</small><strong id="m-journey">–</strong></div>
-        <div><small>Longest wait</small><strong id="m-max">–</strong></div>
-        <div><small>Delivered</small><strong id="m-done">0</strong></div>
-        <div><small>Waiting · riding</small><strong id="m-now">0 · 0</strong></div>
-      </aside>
       <div id="toast" class="toast" role="status" hidden></div>
       <div id="lost" class="glass lost" role="alert" hidden>
         <strong>Board link lost. The run is paused.</strong>
@@ -142,13 +138,21 @@
       <ol class="tab list" data-panel="history" id="history" hidden></ol>
       <ol class="tab list" data-panel="activity" id="activity" hidden></ol>
     </section>
+
+    <section class="glass card metrics" aria-label="Live results">
+      <div><small>Average wait</small><strong id="m-wait">–</strong></div>
+      <div><small>Avg journey</small><strong id="m-journey">–</strong></div>
+      <div><small>Longest wait</small><strong id="m-max">–</strong></div>
+      <div><small>Delivered</small><strong id="m-done">0</strong></div>
+      <div class="wide-cell"><small>Waiting · riding</small><strong id="m-now">0 · 0</strong></div>
+    </section>
   </aside>
 </main>
 <div id="sheet" class="veil" hidden>
   <section class="glass sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
     <header>
       <div><h2 id="sheet-title">Connect the board</h2><p>No cable needed: a wall charger or this computer can power it.</p></div>
-      <button id="sheet-close" type="button" class="round" aria-label="Close">✕</button>
+      <button id="sheet-close" type="button" class="round" aria-label="Close"><svg viewBox="0 0 16 16"><path class="stroke" d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </header>
     <div class="ways">
       <button type="button" data-way="direct"><b>Direct to board</b><span>This computer joins the board's Wi-Fi. No internet meanwhile.</span></button>
@@ -214,6 +218,7 @@
     <div class="row"><button id="confirm-yes" type="button" class="primary">Switch Wi-Fi</button><button id="confirm-no" type="button">Cancel</button></div>
   </section>
 </div>
+<template id="lock-icon"><svg viewBox="0 0 16 16" role="img" aria-label="Password needed"><path class="stroke" d="M4 7h8v6.500H4zM5.500 7V5a2.500 2.500 0 0 1 5 0v2"/></svg></template>
 <div id="dropveil" class="dropveil" hidden><span>Drop to preview the requests</span></div>
 <script type="module" src="/static/app.js"></script>
 </body>
