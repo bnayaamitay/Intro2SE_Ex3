@@ -31,7 +31,7 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Iterable, Sequence, TextIO
 
 from .contract import ContractError, Request
 from .simulator import OutputEvent, SimulationResult
@@ -53,25 +53,31 @@ def write_requests(path: str | Path, requests: Iterable[Request]) -> None:
 
 
 def read_requests(path: str | Path, floors: Sequence[int] | None = None) -> list[Request]:
+    """Read and validate a contract ``requests.csv`` file."""
+    with Path(path).open(newline="", encoding="utf-8") as f:
+        return parse_requests(f, str(path), floors)
+
+
+def parse_requests(f: TextIO, name: str, floors: Sequence[int] | None = None) -> list[Request]:
+    """Validate contract request rows from an open text stream; ``name`` prefixes error messages."""
     out: list[Request] = []
     seen: set[str] = set()
-    with Path(path).open(newline="", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        if reader.fieldnames != REQUEST_HEADER:
-            raise ContractError(f"{path}: header must be exactly {','.join(REQUEST_HEADER)}")
-        for line, row in enumerate(reader, start=2):
-            try:
-                r = Request(float(row["time_s"]), row["request_id"].strip(), int(row["src"]), int(row["dst"]))
-            except (TypeError, ValueError) as exc:
-                raise ContractError(f"{path}:{line}: {exc}") from exc
-            if r.request_id in seen:
-                raise ContractError(f"{path}:{line}: duplicate request_id {r.request_id}")
-            seen.add(r.request_id)
-            if floors is not None and (r.src not in floors or r.dst not in floors):
-                raise ContractError(f"{path}:{line}: floor outside the building")
-            if out and (r.time_s, r.request_id) < (out[-1].time_s, out[-1].request_id):
-                raise ContractError(f"{path}:{line}: rows must be sorted by time_s, then request_id")
-            out.append(r)
+    reader = csv.DictReader(f)
+    if reader.fieldnames != REQUEST_HEADER:
+        raise ContractError(f"{name}: header must be exactly {','.join(REQUEST_HEADER)}")
+    for line, row in enumerate(reader, start=2):
+        try:
+            r = Request(float(row["time_s"]), row["request_id"].strip(), int(row["src"]), int(row["dst"]))
+        except (TypeError, ValueError) as exc:
+            raise ContractError(f"{name}:{line}: {exc}") from exc
+        if r.request_id in seen:
+            raise ContractError(f"{name}:{line}: duplicate request_id {r.request_id}")
+        seen.add(r.request_id)
+        if floors is not None and (r.src not in floors or r.dst not in floors):
+            raise ContractError(f"{name}:{line}: floor outside the building")
+        if out and (r.time_s, r.request_id) < (out[-1].time_s, out[-1].request_id):
+            raise ContractError(f"{name}:{line}: rows must be sorted by time_s, then request_id")
+        out.append(r)
     return out
 
 

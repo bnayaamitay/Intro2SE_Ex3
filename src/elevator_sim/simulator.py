@@ -187,6 +187,16 @@ class Simulation:
         t_req = self._pending[0][0] if self._pending else INF
         return min(t_car, t_req)
 
+    @property
+    def next_request_time(self) -> float:
+        """Arrival time of the next scheduled request (infinity when none is scheduled)."""
+        return self._pending[0][0] if self._pending else INF
+
+    @property
+    def outstanding(self) -> bool:
+        """Is a request still scheduled, waiting to call again, or not yet delivered?"""
+        return bool(self._pending or self._recall or not self.all_delivered)
+
     def next_request(self) -> Request | None:
         """The scheduled request that ``step()`` will process next (``None`` if a car event comes first)."""
         if not self._pending:
@@ -281,7 +291,7 @@ class Simulation:
 
     def run(self) -> SimulationResult:
         """Run until every request is delivered (or the drain timeout expires)."""
-        while self._pending or self._recall or not self.all_delivered:
+        while self.outstanding:
             t = self.next_event_time()
             if t == INF or t > self.last_request_time + self.cfg.simulation.drain_timeout_s:
                 break

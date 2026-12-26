@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Smart Elevator · Destination Dispatch</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
+    <span class="brand-text"><strong id="building">Smart Elevator</strong><small>Destination dispatch</small></span>
+  </div>
+  <div class="transport">
+    <button id="play" class="round primary" type="button" title="Start or pause (space)" aria-label="Start or pause">
+      <svg class="icon-play" viewBox="0 0 16 16"><path d="M4.5 2.8v10.4L13 8z"/></svg>
+      <svg class="icon-pause" viewBox="0 0 16 16"><path d="M4 3h3v10H4zM9 3h3v10H9z"/></svg>
+    </button>
+    <button id="step" class="round" type="button" title="Run to the next decision" aria-label="Next decision">
+      <svg viewBox="0 0 16 16"><path d="M3 3v10l7-5zM11 3h2v10h-2z"/></svg>
+    </button>
+    <button id="reset" class="round" type="button" title="Restart from time zero" aria-label="Restart">
+      <svg viewBox="0 0 16 16"><path class="stroke" d="M3.5 8a4.5 4.5 0 1 0 1.4-3.3M4.6 1.8v3.1h3.1"/></svg>
+    </button>
+    <div id="speeds" class="segmented" role="group" aria-label="Speed"></div>
+  </div>
+  <div class="bar-end">
+    <div class="clock"><strong id="clock">07:00:00</strong><small id="elapsed">t + 0 s</small></div>
+    <div id="pill" class="pill" data-level="off"><i></i><span id="pill-text">Connecting to the simulator</span></div>
+  </div>
+</header>
+
+<main>
+  <div class="stage">
+    <section id="board" class="glass board" aria-live="polite">
+      <div class="board-head">
+        <span class="eyebrow">Decision</span>
+        <strong id="d-request" class="d-request"></strong>
+        <span id="d-route" class="d-route">Waiting for the first call</span>
+        <span id="d-mode" class="chip"></span>
+        <span class="grow"></span>
+        <span id="d-skipped" class="d-skipped"></span>
+        <span id="d-source" class="source"></span>
+      </div>
+      <div id="d-cars" class="d-cars"></div>
+      <p id="d-sentence" class="d-sentence">Press play, load a request file, or pick a floor to make a call.</p>
+    </section>
+
+    <div id="viewport" class="viewport">
+      <canvas id="scene" aria-label="3D view of the building"></canvas>
+      <aside id="fleet" class="fleet" aria-label="Elevators"></aside>
+      <aside class="metrics" aria-label="Live results">
+        <div><small>Average wait</small><strong id="m-wait">–</strong></div>
+        <div><small>Average journey</small><strong id="m-journey">–</strong></div>
+        <div><small>Longest wait</small><strong id="m-max">–</strong></div>
+        <div><small>Delivered</small><strong id="m-done">0</strong></div>
+        <div><small>Waiting · riding</small><strong id="m-now">0 · 0</strong></div>
+      </aside>
+      <div id="toast" class="toast" role="status" hidden></div>
+      <div class="glass dock">
+        <label>Algorithm<select id="algorithm"></select></label>
+        <label>Decided by<select id="allocator"></select></label>
+        <label>Traffic<select id="traffic"></select></label>
+        <label class="switch"><input id="parking" type="checkbox"><i></i>Smart parking</label>
+        <label class="switch"><input id="hold" type="checkbox"><i></i>Pause on decision</label>
+        <button id="recenter" class="text" type="button" title="Reset the camera">Reset view</button>
+      </div>
+      <p id="nogl" class="nogl" hidden>This browser cannot show 3D (WebGL is off). Start the classic window with <code>python -m elevator_sim gui</code>.</p>
+    </div>
+  </div>
+
+  <aside class="drawer">
+    <section id="load" class="glass card load">
+      <h2>Load requests</h2>
+      <div id="csv-empty">
+        <label id="drop" class="drop">
+          <svg viewBox="0 0 24 24"><path class="stroke" d="M12 15V4m0 0L7.500 8.500M12 4l4.500 4.500M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>
+          <strong>Drop a CSV file here</strong>
+          <span>or click to choose one</span>
+          <input id="file" type="file" accept=".csv,text/csv">
+        </label>
+        <div class="samples">
+          <span>Samples</span>
+          <button type="button" data-sample="morning">Morning</button>
+          <button type="button" data-sample="lunch">Lunch</button>
+          <button type="button" data-sample="evening">Evening</button>
+          <button type="button" data-sample="example">Full hour</button>
+        </div>
+        <p class="hint">Columns: <code>request_id,time_s,src,dst</code></p>
+      </div>
+      <div id="csv-error" hidden>
+        <div class="error-box">
+          <strong id="err-title"></strong>
+          <p id="err-text"></p>
+          <p id="err-hint" class="err-hint"></p>
+        </div>
+        <button id="err-back" type="button" class="wide">Choose another file</button>
+      </div>
+      <div id="csv-preview" hidden>
+        <p class="file-name"><strong id="pv-name"></strong><span id="pv-info"></span></p>
+        <table><thead><tr><th>Request</th><th>Time</th><th>From</th><th>To</th></tr></thead><tbody id="pv-rows"></tbody></table>
+        <div class="row">
+          <button id="pv-run" type="button" class="primary">Run</button>
+          <button id="pv-cancel" type="button">Cancel</button>
+        </div>
+      </div>
+      <div id="csv-running" hidden>
+        <p class="file-name"><strong id="run-name"></strong><span id="run-info"></span></p>
+        <div class="progress"><i id="run-bar"></i></div>
+        <div class="row">
+          <button id="run-output" type="button" class="primary">Download output.csv</button>
+          <button id="run-clear" type="button">Unload</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="glass card tabs">
+      <nav class="segmented" role="tablist">
+        <button type="button" data-tab="call" class="on">Call</button>
+        <button type="button" data-tab="history">Decisions</button>
+        <button type="button" data-tab="activity">Activity</button>
+      </nav>
+      <div class="tab" data-panel="call">
+        <div class="from">
+          <span>From floor</span>
+          <button id="floor-down" type="button" aria-label="Floor down">−</button>
+          <strong id="from">0</strong>
+          <button id="floor-up" type="button" aria-label="Floor up">+</button>
+          <small>or click the building</small>
+        </div>
+        <span class="eyebrow">Go to</span>
+        <div id="pad" class="pad"></div>
+      </div>
+      <ol class="tab list" data-panel="history" id="history" hidden></ol>
+      <ol class="tab list" data-panel="activity" id="activity" hidden></ol>
+    </section>
+  </aside>
+</main>
+<div id="dropveil" class="dropveil" hidden><span>Drop to preview the requests</span></div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

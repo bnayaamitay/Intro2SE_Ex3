@@ -42,6 +42,17 @@ make test                                                    # run the whole tes
 
 Use another team's building with `-b their_building.json` (any command).
 
+## The web interface (3D)
+
+```bash
+.venv/bin/python -m elevator_sim gui --web                 # opens the browser; --no-browser only prints the address
+.venv/bin/python -m elevator_sim -b challenge/four-elevators.config.json gui --web    # challenge building
+```
+
+A 3D building, a decision board with every car's cost for each call (computed by whoever decided), and a card to load a
+request CSV (samples, drag and drop, preview, errors with line numbers) and download `output.csv`. It runs on a
+localhost-only server with no internet. Connecting the board from the web page is not there yet; use the Tk window below.
+
 ## The GUI
 
 * **Building (left):** a cut-away of the tower with a day/night sky (the clock starts at 07:00),

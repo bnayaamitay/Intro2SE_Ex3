@@ -1,0 +1,56 @@
+"""The static page: offline only, consistent ids and imports, and the pure view model (when jsc exists)."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from elevator_sim.web.server import FILES, STATIC
+
+OWN = ["index.html", "app.css", "app.js", "panels.js", "scene.js", "viewmodel.js"]
+JSC = Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc")
+
+
+def read(name: str) -> str:
+    return (STATIC / name).read_text(encoding="utf-8")
+
+
+def test_every_served_file_exists_and_every_file_is_served():
+    assert all((STATIC / name).is_file() for name in FILES.values())
+    assert set(OWN) <= set(FILES.values())
+
+
+def test_the_page_needs_no_network():
+    assert not [name for name in OWN if re.search(r"https?://|@import", read(name))]
+
+
+def test_imports_and_element_ids_resolve():
+    ids = set(re.findall(r'id="([\w-]+)"', read("index.html")))
+    for name in ("app.js", "panels.js"):
+        source = read(name)
+        assert set(re.findall(r'\$\("([\w-]+)"\)', source)) <= ids, name
+        for target in re.findall(r'from "\./([^"]+)"', source):
+            assert (STATIC / target).is_file()
+
+
+@pytest.mark.skipif(not JSC.exists(), reason="no JavaScript engine")
+def test_view_model(tmp_path):
+    script = tmp_path / "check.mjs"
+    script.write_text(f'''
+import * as vm from "{STATIC / 'viewmodel.js'}";
+const car = (id, score) => ({{ id, score, wait: 1, journey: 2 }});
+const d = {{ mode: "mci", winner: "E2", cars: [car("E1", 9), car("E2", 4), car("E3", null)] }};
+const {{ cards, sentence }} = vm.describeDecision(d);
+const text = sentence.map((p) => (Array.isArray(p) ? p[0] : p)).join("");
+const queue = new vm.HoldQueue(1.2);
+queue.push("a"); const first = queue.next(10); queue.push("b"); queue.push("c");
+const held = queue.next(10.5), later = queue.next(11.3);
+const moved = vm.interpolateCars([{{ y: 0, door: 0 }}], [{{ y: 2, door: 1 }}], 0.5)[0].y;
+print(JSON.stringify([cards.map((c) => c.winner), cards[2].value, text.includes("5.0 more"),
+  first, held, later, queue.skipped, vm.fmtClock(61), moved]));
+''', encoding="utf-8")
+    out = subprocess.run([str(JSC), "-m", str(script)], capture_output=True, text=True, timeout=30, check=True)
+    assert out.stdout.strip() == '[[false,true,false],"not eligible",true,"a",null,"c",1,"07:01:01",1]'

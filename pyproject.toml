@@ -20,6 +20,9 @@ elevator-sim = "elevator_sim.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"elevator_sim.web" = ["static/*", "static/vendor/*"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
