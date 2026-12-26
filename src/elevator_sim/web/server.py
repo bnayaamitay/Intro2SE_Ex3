@@ -12,6 +12,7 @@ from typing import Callable
 
 from ..board.session import BoardSession
 from ..config import SimulationConfig
+from .connect import BoardAccess, ConnectionWizard
 from .controller import SimController
 from .engine import Engine
 
@@ -20,7 +21,7 @@ log = logging.getLogger(__name__)
 STATIC = Path(__file__).with_name("static")
 _TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
 FILES = {"/": "index.html", **{f"/static/{name}": name for name in (
-    "app.css", "app.js", "viewmodel.js", "scene.js", "panels.js", "vendor/three.module.min.js")}}
+    "app.css", "app.js", "connect.js", "viewmodel.js", "scene.js", "panels.js", "vendor/three.module.min.js")}}
 MAX_BODY = 1_200_000          # a 1 MB CSV plus its JSON escaping
 DRAIN_LIMIT = 20_000_000
 CSP = ("default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; "
@@ -125,6 +126,9 @@ class _Handler(BaseHTTPRequestHandler):
         controller = self.server.engine.controller
         if path == "/api/sim":
             self._on_engine(lambda: controller.command(str(body["op"]), body.get("value")))
+        elif path == "/api/board":
+            wizard = self.server.engine.wizard
+            self._on_engine(lambda: wizard.command(str(body["op"]), body))
         elif path == "/api/csv/preview":
             if "sample" in body:
                 return self._on_engine(lambda: controller.preview_sample(str(body["sample"])))
@@ -163,15 +167,24 @@ def make_server(engine: Engine, token: str, port: int = 0) -> ThreadingHTTPServe
     return server
 
 
-def make_engine(cfg: SimulationConfig, algorithm: str | None = None, transport: str | None = None) -> Engine:
-    """An engine whose controller reaches the board (``transport == "tcp"``) through a ``BoardSession``."""
+def make_engine(cfg: SimulationConfig, algorithm: str | None = None, transport: str | None = None,
+                access: BoardAccess | None = None) -> Engine:
+    """An engine with its simulation controller and the board connection wizard.
+
+    ``transport == "tcp"`` connects to the configured address at once. ``access`` is how the board and
+    this computer's Wi-Fi are reached (the real network by default).
+    """
+    access = access or BoardAccess.real()
+    kind = transport or cfg.remote.transport
+
     def controller(engine: Engine) -> SimController:
-        session = None
-        if (transport or cfg.remote.transport) == "tcp":
-            session = BoardSession(engine.submit, cfg.remote.host, cfg.remote.port, cfg.remote.timeout_s)
-        sim = SimController(cfg, session, algorithm, transport)
-        if session is not None:
-            session.connect(cfg.remote.host, cfg.remote.port)
+        session = BoardSession(engine.submit, cfg.remote.host, cfg.remote.port, cfg.remote.timeout_s,
+                               transport_factory=access.transport_factory)
+        sim = SimController(cfg, session, algorithm, kind)
+        engine.wizard = ConnectionWizard(session, access, cfg.remote.port,
+                                         on_ssid=lambda ssid: setattr(sim, "board_ssid", ssid))
+        if kind == "tcp":
+            engine.wizard.connect(cfg.remote.host)
         return sim
     return Engine(controller)
 
@@ -193,7 +206,6 @@ def serve(cfg: SimulationConfig, algorithm: str | None = None, transport: str | 
         pass
     finally:
         engine.stop()
-        if engine.controller.session is not None:
-            engine.controller.session.disconnect()
+        engine.controller.session.disconnect()
         server.server_close()
     return 0

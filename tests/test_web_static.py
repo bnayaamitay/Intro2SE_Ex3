@@ -10,7 +10,7 @@ import pytest
 
 from elevator_sim.web.server import FILES, STATIC
 
-OWN = ["index.html", "app.css", "app.js", "panels.js", "scene.js", "viewmodel.js"]
+OWN = ["index.html", "app.css", "app.js", "connect.js", "panels.js", "scene.js", "viewmodel.js"]
 JSC = Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc")
 
 
@@ -29,7 +29,7 @@ def test_the_page_needs_no_network():
 
 def test_imports_and_element_ids_resolve():
     ids = set(re.findall(r'id="([\w-]+)"', read("index.html")))
-    for name in ("app.js", "panels.js"):
+    for name in ("app.js", "panels.js", "connect.js"):
         source = read(name)
         assert set(re.findall(r'\$\("([\w-]+)"\)', source)) <= ids, name
         for target in re.findall(r'from "\./([^"]+)"', source):

@@ -13,11 +13,12 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
+from ..board.discovery import AP_HOST
 from ..board.session import BoardSession, LinkState
 from ..config import ALGORITHMS, ROOT, SimulationConfig
-from ..contract import Request
+from ..contract import ContractConfig, Request
 from ..dispatch import create_allocator
-from ..dispatch.allocator import Decision
+from ..dispatch.allocator import Allocator, Decision
 from ..dispatch.remote import RemoteAllocator
 from ..generator import PRESETS, RequestGenerator, with_preset
 from ..io_formats import write_output
@@ -54,6 +55,9 @@ class SimController:
         self.traffic = TRAFFIC_OFF
         self.pause_on_decision = False
         self.running = self.waiting = False
+        self.down = False                        # the board decides but its link is gone: paused
+        self.prefer_board = transport == "tcp"   # started for the board: use it as soon as it answers
+        self.board_ssid = ""
         self.message = ""
         self.sim: Simulation | None = None
         self._file: tuple[str, list[Request]] | None = None
@@ -69,6 +73,8 @@ class SimController:
     def reset(self) -> None:
         """Start again at time zero, replaying the loaded file if there is one."""
         self.close()
+        if self.down or (self.source == "esp32" and not self.session.connected):
+            self.source, self.down = "python", False
         d = self.base_cfg.dispatcher
         self.cfg = self.base_cfg.with_overrides(dispatcher=replace(
             d, algorithm=self.algorithm, parking=replace(d.parking, enabled=self.parking)))
@@ -90,12 +96,16 @@ class SimController:
 
     def _new_simulation(self) -> Simulation:
         if self.source == "esp32":
-            allocator = RemoteAllocator(self.cfg.settings, None, self.algorithm, executor=self.session)
+            allocator = self._board_allocator()
+            allocator.history = []
         else:
             allocator = create_allocator(self.cfg, self.algorithm, SOURCES[self.source])
         if self.explain:
             allocator.decision_sink = self._on_decision
         return Simulation(self.cfg, allocator)
+
+    def _board_allocator(self) -> RemoteAllocator:
+        return RemoteAllocator(self.cfg.settings, None, self.algorithm, executor=self.session)
 
     def close(self) -> None:
         """Release the allocator (a host build process, if any)."""
@@ -116,7 +126,8 @@ class SimController:
         native = Path(self.cfg.remote.native_binary)
         native = native if native.is_absolute() else ROOT / native
         found = ["python"] + (["host"] if native.exists() else [])
-        return found + (["esp32"] if self.session is not None and self.session.connected else [])
+        board = self.source == "esp32" or (self.session is not None and self.session.connected)
+        return found + (["esp32"] if board else [])
 
     # ------------------------------------------------------------ commands
     def command(self, op: str, value: object = None) -> None:
@@ -127,7 +138,12 @@ class SimController:
         self.message = ""
         handler(value)
 
+    def _require_link(self) -> None:
+        if self.down:
+            raise ValueError("The board link is down: reconnect, or continue with Python.")
+
     def _do_start(self, _value: object) -> None:
+        self._require_link()
         if self._file is not None and self._finished():
             self.reset()
         self.running = True
@@ -136,6 +152,7 @@ class SimController:
         self.running = self._stepping = False
 
     def _do_step(self, _value: object) -> None:
+        self._require_link()
         self.running = self._stepping = True
 
     def _do_reset(self, _value: object) -> None:
@@ -159,6 +176,11 @@ class SimController:
         self.reset()
 
     def _do_allocator(self, value: object) -> None:
+        if self.down and value == "python":
+            self._do_continue_python(None)
+            return
+        if value == "esp32":
+            self._require_link()
         if value not in self.allocators():
             raise ValueError(f"{value!r} is not available")
         self.source = str(value)
@@ -184,7 +206,34 @@ class SimController:
     def _do_pause_on_decision(self, value: object) -> None:
         self.pause_on_decision = bool(value)
 
+    def _do_continue_python(self, _value: object) -> None:
+        """Carry on the paused run with a Python twin that heard everything the board heard."""
+        if not self.down:
+            raise ValueError("the board link is not down")
+        twin = create_allocator(self.cfg, self.algorithm, SOURCES["python"])
+        self._replay(twin, self.sim.allocator.history)
+        self._adopt(twin)
+        self.source, self.down = "python", False
+        self.session.disconnect()               # the lost link is given up: the pill shows Python again
+        self.message = "The Python twin continues from where the board stopped. Press play."
+
+    @staticmethod
+    def _replay(twin: Allocator, history: list) -> None:
+        for message in history:
+            if isinstance(message, ContractConfig):
+                twin.configure(message)
+            elif isinstance(message, Request):
+                twin.on_request(message)
+            else:
+                twin.on_state(message)
+
+    def _adopt(self, allocator: Allocator) -> None:
+        if self.explain:
+            allocator.decision_sink = self._on_decision
+        self.sim.allocator = allocator
+
     def _do_call(self, value: object) -> None:
+        self._require_link()
         if not isinstance(value, dict) or not {"src", "dst"} <= set(value):
             raise ValueError("a call needs src and dst")
         src, dst = int(value["src"]), int(value["dst"])
@@ -296,20 +345,37 @@ class SimController:
         self.running = self._stepping = self.waiting = False
         if self.source == "python":
             self.message = f"The simulation stopped: {exc}"
-            return
-        failed, self.source = SOURCE_NAMES[self.source], "python"
-        self.reset()
-        self.message = f"{failed} stopped answering ({exc}). Restarted with the Python twin."
+        elif self.source == "esp32":
+            self._lose(str(exc))
+        else:
+            failed, self.source = SOURCE_NAMES[self.source], "python"
+            self.reset()
+            self.message = f"{failed} stopped answering ({exc}). Restarted with the Python twin."
+
+    def _lose(self, reason: str) -> None:
+        """Pause and keep the run: the page offers to reconnect or to continue with Python."""
+        self.running = self._stepping = self.waiting = False
+        self.down = True
+        self.message = f"The board link dropped ({reason}). The run is paused."
+        self._log(self.message, "warn")
+
+    def _resume(self) -> None:
+        allocator = self._board_allocator()
+        allocator.resume(self.sim.allocator.history)
+        self._adopt(allocator)
+        self.down = False
+        self.message = "Reconnected: the board is up to date. Press play to continue."
 
     def _link_changed(self) -> None:
-        state = self.session.state
-        if state is LinkState.CONNECTED and self.source != "esp32":
-            self.source = "esp32"
-            self.reset()
-        elif state in (LinkState.LOST, LinkState.DISCONNECTED) and self.source == "esp32":
-            self._fail(ConnectionError(self.session.error or "disconnected"))
-        elif state is LinkState.DISCONNECTED and self.session.error:
-            self.message = f"Could not connect to the board: {self.session.error}"
+        if self.session.state is LinkState.CONNECTED:
+            if self.down:
+                self._resume()
+            elif self.prefer_board and self.source != "esp32":
+                self.source = "esp32"
+                self.reset()
+            self.prefer_board = False
+        elif self.source == "esp32" and not self.down:
+            self._lose(self.session.error or "disconnected")
 
     # ------------------------------------------------------------ reports
     def _on_decision(self, d: Decision) -> None:
@@ -374,7 +440,7 @@ class SimController:
                         "wait_avg": totals["wait"] / boarded if boarded else None, "wait_max": totals["wait_max"],
                         "journey_avg": totals["journey"] / delivered if delivered else None},
             "file": None if self._file is None else {"name": self._file[0], "count": len(self._file[1])},
-            "link": self._link(), "message": self.message,
+            "link": self._link(), "down": self.down, "message": self.message,
         }
 
     def _car(self, e) -> dict:
@@ -390,8 +456,21 @@ class SimController:
                 "dir": 0 if ahead is None else (1 if ahead > y else -1), "queue": [s.floor for s in e.plan]}
 
     def _link(self) -> dict:
-        if self.session is not None and (self.source == "esp32" or self.session.state is LinkState.CONNECTING):
-            level, text = self.session.summary()
-            return {"level": level, "text": text}
-        text = f"{SOURCE_NAMES[self.source]} · local"
-        return {"level": "ok", "text": text}
+        """Level and text of the status pill: how the board is reached, its address and the round trip."""
+        session = self.session
+        local = {"level": "ok", "text": f"{SOURCE_NAMES[self.source]} · no board", "way": "", "host": "", "rtt": None}
+        if session is None:
+            return local
+        host = session.host
+        way = "Direct" if host == AP_HOST else f"Network {self.board_ssid}".rstrip()
+        link = {"way": way, "host": host, "rtt": None}
+        if session.state is LinkState.CONNECTED:
+            rtt = round(session.rtt_ms, 1)
+            return {**link, "level": "ok", "text": f"{way} · {host} · {rtt:.1f} ms", "rtt": rtt}
+        if session.state is LinkState.CONNECTING:
+            return {**link, "level": "busy", "text": f"Connecting · {host}"}
+        if self.down or session.state is LinkState.LOST:
+            return {**link, "level": "error", "text": f"Link lost · {way} · {host}"}
+        if session.error:
+            return {**link, "level": "error", "text": f"No answer · {host}"}
+        return local

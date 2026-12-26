@@ -80,3 +80,12 @@ def test_preview_run_stream_and_download(base):
     stream.close()
     status, output, _ = call(base + "/api/output.csv")
     assert status == 200 and output.startswith(b"request_id,time_s,src,dst,elevator_id,event,floor")
+
+
+def test_board_actions_over_http_need_the_token_and_a_confirm(base):
+    assert call(base + "/api/board", {"op": "way", "way": "shared"}, token="wrong")[0] == 401
+    assert call(base + "/api/board", {"op": "way", "way": "shared"})[0] == 200
+    assert call(base + "/api/board", {"op": "join_hotspot"})[0] == 400
+    assert call(base + "/api/board", {"op": "move_computer", "confirm": False})[0] == 400
+    assert call(base + "/api/board", {"op": "explode"})[0] == 400
+    assert call(base + "/static/connect.js", token="")[0] == 200

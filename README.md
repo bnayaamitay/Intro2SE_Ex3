@@ -29,7 +29,7 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"   # Python >= 3.10 (p
 make native                                                  # build the C++ allocator for the PC
 make test                                                    # run the whole test suite (a few seconds)
 
-.venv/bin/python -m elevator_sim gui                         # interactive simulator
+.venv/bin/python -m elevator_sim gui                         # interactive 3D simulator (web browser)
 .venv/bin/python -m elevator_sim validate                    # check config/building.json against the contract
 .venv/bin/python -m elevator_sim generate                    # → data/requests.csv (contract format)
 .venv/bin/python -m elevator_sim simulate -r data/requests.csv          # → output/output.csv + metrics.json
@@ -45,15 +45,35 @@ Use another team's building with `-b their_building.json` (any command).
 ## The web interface (3D)
 
 ```bash
-.venv/bin/python -m elevator_sim gui --web                 # opens the browser; --no-browser only prints the address
-.venv/bin/python -m elevator_sim -b challenge/four-elevators.config.json gui --web    # challenge building
+.venv/bin/python -m elevator_sim gui                       # opens the browser; --no-browser only prints the address
+.venv/bin/python -m elevator_sim -b challenge/four-elevators.config.json gui          # challenge building
+.venv/bin/python -m elevator_sim gui -t tcp --host 192.168.4.1                        # start with the board deciding
+.venv/bin/python -m elevator_sim gui --classic             # the Tk window described below
 ```
 
 A 3D building, a decision board with every car's cost for each call (computed by whoever decided), and a card to load a
 request CSV (samples, drag and drop, preview, errors with line numbers) and download `output.csv`. It runs on a
-localhost-only server with no internet. Connecting the board from the web page is not there yet; use the Tk window below.
+localhost-only server with no internet.
 
-## The GUI
+### Connecting the board (no cable)
+
+Power the board from a wall charger or from this computer, then click the status pill (top right). The page never
+opens the USB port.
+
+* **Direct to board** - this computer joins `SmartElevator-ESP32` (password `elevator123`), either with the page's
+  button (macOS; it asks first, and internet drops meanwhile) or from the Wi-Fi menu. Then it connects to
+  `192.168.4.1`. A board that answers on the network is offered as the default; an address can be typed instead.
+* **Shared Wi-Fi** - reach the board once on its own Wi-Fi, pick a network from the list the **board** sees (only the
+  password is typed; 2.4 GHz only, no username logins), let the board join it, then move this computer there (the page
+  asks first and reuses the password, which is kept in memory only). "Return to direct" joins the board's Wi-Fi again.
+  Networks with a login page or device isolation do not work: use a phone hotspot or the direct way.
+
+The pill always shows the way, the address and the round trip time. To let the board decide, choose **ESP32 board**
+under *Decided by* (the run restarts); the decision board then says the ESP32 reported the values. If the link drops,
+the run pauses and offers **Reconnect** (the board is brought up to date by replaying the messages so far) or
+**Continue with Python** (the Python twin does the same). Both carry on from where the run stopped.
+
+## The classic window (`gui --classic`)
 
 * **Building (left):** a cut-away of the tower with a day/night sky (the clock starts at 07:00),
   glass shafts, cars with sliding doors and an ID band, counterweights moving against the cars, hoist
@@ -90,8 +110,8 @@ localhost-only server with no internet. Connecting the board from the web page i
     and answers `ERR busy` to a second one.
   Network and serial work never blocks the window: a request waits for the board's answer while simulated time
   stands still. If the board is unreachable or the link drops mid-run, an error is shown and the GUI falls
-  back to the local Python allocator and keeps running. `gui -t tcp --host <ip>` connects automatically at
-  start. The app never changes your computer's Wi-Fi except from the explicit, warned button above.
+  back to the local Python allocator and keeps running. `gui --classic -t tcp --host <ip>` connects
+  automatically at start. The app never changes your computer's Wi-Fi except from the explicit, warned button above.
 * **Load requests…:** pick a contract `requests.csv` (for example `challenge/requests.morning.csv`, which needs
   `-b challenge/four-elevators.config.json`); it is validated, the simulation restarts and the requests are
   replayed in simulated time. Errors are shown in a dialog.
@@ -123,6 +143,7 @@ src/elevator_sim/
   dispatch/remote.py         allocator on the ESP32 / host build (TCP, subprocess)
   gui/                       app, building_view, kiosk, sprites, theme, svg_export, connect dialog + presenter
   board/                     link to the ESP32: WIFI protocol, discovery, provisioning, the one shared session
+  web/                       localhost server, engine thread, connection wizard and the static 3D page
   benchmark.py  cli.py
 firmware/esp32_dispatcher/   Arduino sketch + portable C++ core (planner, twin, json, protocol)
 firmware/host/               the same core compiled for the PC (tests, subprocess transport)

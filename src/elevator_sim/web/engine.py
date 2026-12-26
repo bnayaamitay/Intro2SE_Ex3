@@ -10,6 +10,7 @@ from collections import deque
 from concurrent.futures import Future
 from typing import Callable, TypeVar
 
+from .connect import ConnectionWizard
 from .controller import SimController
 
 log = logging.getLogger(__name__)
@@ -18,6 +19,7 @@ T = TypeVar("T")
 TICK_S = 1 / 30
 PUBLISH_S = 1 / 20
 IDLE_PAUSE_S = 5.0
+REFRESH_S = 1.0             # an idle page still gets the round trip time
 
 
 class Subscriber:
@@ -65,6 +67,7 @@ class Engine(threading.Thread):
         self._lock = threading.Lock()
         self._halted = threading.Event()
         self._empty_since: float | None = None
+        self.wizard: ConnectionWizard | None = None     # set by ``make_controller`` when a board can be reached
         self.controller = make_controller(self)
 
     def submit(self, fn: Callable[[], T]) -> "Future[T]":
@@ -78,7 +81,10 @@ class Engine(threading.Thread):
         subscriber = Subscriber()
 
         def register() -> None:
-            subscriber.publish([("hello", self.controller.hello())], self.controller.snapshot())
+            events = [("hello", self.controller.hello())]
+            if self.wizard is not None:
+                events.append(("link", self.wizard.state()))
+            subscriber.publish(events, self.controller.snapshot())
             with self._lock:
                 self._subscribers.append(subscriber)
                 self._empty_since = None
@@ -110,9 +116,14 @@ class Engine(threading.Thread):
             now = time.monotonic()
             try:
                 self._pause_if_unwatched(now)
+                if self.wizard is not None:
+                    self.wizard.tick()
                 self.controller.tick(now - last)
                 events = self.controller.drain_events()
-                if dirty or events or (self.controller.running and now - published >= PUBLISH_S):
+                if self.wizard is not None and self.wizard.view.changed:
+                    events.append(("link", self.wizard.state()))
+                due = PUBLISH_S if self.controller.running else REFRESH_S
+                if dirty or events or now - published >= due:
                     self._publish(events)
                     published = now
             except Exception:  # noqa: BLE001 - the thread must survive; the error is logged

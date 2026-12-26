@@ -81,6 +81,10 @@ class ConnectView(Protocol):
 class ConnectPresenter:
     """Find boards, connect, make the board join a WiFi network or leave it."""
 
+    unreachable_hint = ("Could not reach the board. Plug it in with USB, join its own hotspot (Board hotspot tab) "
+                        "or connect to it first, then press Scan.")
+    empty_scan_hint = "The board sees no 2.4 GHz networks. Move it closer, or type the name under Other network."
+
     def __init__(self, session: BoardSession, provisioner: BoardProvisioner, host_wifi: HostWifi, ui,
                  view: ConnectView, port: int, store: Path | None = None,
                  list_ports: Callable[[], list[str]] = list_serial_ports,
@@ -88,6 +92,7 @@ class ConnectPresenter:
         self.session, self.provisioner, self.host_wifi, self.ui, self.view = session, provisioner, host_wifi, ui, view
         self.port, self.store = port, store
         self._list_ports, self._open_port = list_ports, open_port
+        self._discover: Callable[..., list[BoardInfo]] | None = None      # ``None``: ``discover``
         self.cancel_event = threading.Event()
         self._usb: tuple[str, SerialChannel] | None = None   # one USB link per window: opening it reboots the board
         self.busy = False
@@ -205,7 +210,8 @@ class ConnectPresenter:
         skip = [connected.host] if connected else []
 
         def work() -> list[BoardInfo]:
-            found = discover(self.port, load_last_known(self.store), self.cancel_event, skip)
+            search = self._discover or discover
+            found = search(self.port, load_last_known(self.store), self.cancel_event, skip)
             return ([connected] if connected else []) + found
 
         def done(boards) -> None:
@@ -234,8 +240,7 @@ class ConnectPresenter:
             except (ConnectionError, TimeoutError, OSError) as exc:
                 if reachable:
                     raise
-                raise ConnectionError("Could not reach the board. Plug it in with USB, join its own hotspot "
-                                      "(Board hotspot tab) or connect to it first, then press Scan.") from exc
+                raise ConnectionError(self.unreachable_hint) from exc
             finally:
                 self._release(channel)
 
@@ -244,8 +249,7 @@ class ConnectPresenter:
             if networks:
                 self.view.show_status(f"The board sees {len(networks)} network(s). Pick yours.", "ok")
             else:
-                self.view.show_status("The board sees no 2.4 GHz networks. Move it closer, or type the name "
-                                      "under Other network.", "error")
+                self.view.show_status(self.empty_scan_hint, "error")
         self._run(work, done)
 
     def connect(self, host: str) -> None:

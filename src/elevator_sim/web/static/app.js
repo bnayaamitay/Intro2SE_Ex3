@@ -3,6 +3,7 @@ import {
   $, addActivity, addHistory, buildFleet, csvError, csvPreview, csvRunning, el, emptyBoard,
   showCsv, showDecision, updateFleet, updateMetrics,
 } from "./panels.js";
+import { openSheet, updateLink, updateLinkFromState, wireConnect } from "./connect.js";
 import { BuildingScene } from "./scene.js";
 import { HoldQueue, carColor, fmtClock, interpolateCars } from "./viewmodel.js";
 
@@ -70,6 +71,7 @@ const handlers = {
     addHistory(d, carIds(), (old) => showDecision(old, carIds(), queue.skipped));
   },
   log: addActivity,
+  link: updateLink,
 };
 
 // ------------------------------------------------------------------ incoming
@@ -112,8 +114,9 @@ function onState(next) {
   state = next;
   stateAt = now;
   document.body.classList.toggle("running", next.running);
-  setPill(next.waiting ? "busy" : next.link.level, next.waiting ? "Waiting for the board" : next.link.text);
+  setPill(next.waiting ? "busy" : next.link.level, next.link.text);
   syncControls(next);
+  updateLinkFromState(next);
   updateFleet(next.cars);
   updateMetrics(next.metrics);
   if (next.message && next.message !== previous?.message) toast(next.message, 6000);
@@ -129,8 +132,10 @@ function onState(next) {
 
 function syncControls(s) {
   const allocators = { python: "Python twin", host: "Host C++ build", esp32: "ESP32 board" };
-  if ($("allocator").options.length !== s.allocators.length) {
-    $("allocator").replaceChildren(...s.allocators.map((v) => new Option(allocators[v], v)));
+  const choices = s.allocators.includes("esp32") ? s.allocators : [...s.allocators, "connect"];
+  if ($("allocator").dataset.choices !== choices.join()) {
+    $("allocator").dataset.choices = choices.join();
+    $("allocator").replaceChildren(...choices.map((v) => new Option(allocators[v] || "ESP32 board…", v)));
   }
   for (const id of ["algorithm", "allocator", "traffic"]) {
     if ($(id).value !== s[id]) $(id).value = s[id];
@@ -143,7 +148,8 @@ function syncControls(s) {
 function setPill(level, message) {
   $("pill").dataset.level = level;
   $("pill").title = message;
-  if ($("pill-text").textContent !== message) $("pill-text").textContent = message;
+  const lines = message.replace(" · ", "\n");       // the way on top, address and round trip below
+  if ($("pill-text").textContent !== lines) $("pill-text").textContent = lines;
 }
 
 function clearRun() {
@@ -251,8 +257,17 @@ function wire() {
     $("speeds").append(button);
   }
   for (const id of ["algorithm", "allocator", "traffic"]) {
-    $(id).addEventListener("change", (e) => { command(id, e.target.value); e.target.blur(); });
+    $(id).addEventListener("change", (e) => {
+      if (e.target.value === "connect") {
+        e.target.value = state.allocator;
+        openSheet();
+      } else {
+        command(id, e.target.value);
+      }
+      e.target.blur();
+    });
   }
+  wireConnect(post, toast, (value) => command("allocator", value));
   $("parking").addEventListener("change", (e) => command("parking", e.target.checked));
   $("hold").addEventListener("change", (e) => command("pause_on_decision", e.target.checked));
   $("recenter").addEventListener("click", () => scene?.recenter());
@@ -281,7 +296,7 @@ function wire() {
   $("run-output").addEventListener("click", download);
   $("run-clear").addEventListener("click", () => command("clear"));
   document.addEventListener("keydown", (e) => {
-    if (e.code !== "Space" || e.target.closest("button, select, input")) return;
+    if (e.code !== "Space" || e.target.closest("button, select, input") || !$("sheet").hidden) return;
     e.preventDefault();
     command(state?.running ? "pause" : "start");
   });

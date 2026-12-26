@@ -28,7 +28,7 @@
   </div>
   <div class="bar-end">
     <div class="clock"><strong id="clock">07:00:00</strong><small id="elapsed">t + 0 s</small></div>
-    <div id="pill" class="pill" data-level="off"><i></i><span id="pill-text">Connecting to the simulator</span></div>
+    <button id="pill" class="pill" type="button" data-level="off" title="Board connection"><i></i><span id="pill-text">Connecting to the simulator</span><em>Board</em></button>
   </div>
 </header>
 
@@ -59,6 +59,12 @@
         <div><small>Waiting · riding</small><strong id="m-now">0 · 0</strong></div>
       </aside>
       <div id="toast" class="toast" role="status" hidden></div>
+      <div id="lost" class="glass lost" role="alert" hidden>
+        <strong>Board link lost. The run is paused.</strong>
+        <button id="lost-reconnect" type="button" class="primary">Reconnect</button>
+        <button id="lost-python" type="button">Continue with Python</button>
+        <button id="lost-open" type="button" class="text">Connection…</button>
+      </div>
       <div class="glass dock">
         <label>Algorithm<select id="algorithm"></select></label>
         <label>Decided by<select id="allocator"></select></label>
@@ -138,6 +144,76 @@
     </section>
   </aside>
 </main>
+<div id="sheet" class="veil" hidden>
+  <section class="glass sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <header>
+      <div><h2 id="sheet-title">Connect the board</h2><p>No cable needed: a wall charger or this computer can power it.</p></div>
+      <button id="sheet-close" type="button" class="round" aria-label="Close">✕</button>
+    </header>
+    <div class="ways">
+      <button type="button" data-way="direct"><b>Direct to board</b><span>This computer joins the board's Wi-Fi. No internet meanwhile.</span></button>
+      <button type="button" data-way="shared"><b>Shared Wi-Fi</b><span>Board and computer on a network you pick.</span></button>
+    </div>
+    <div id="cn-status-row" class="cn-status" role="status"><i></i><span id="cn-status"></span><button id="cn-cancel" type="button" class="text" hidden>Cancel</button></div>
+    <div id="cn-manual" class="cn-manual" hidden><span id="cn-manual-text"></span><button id="cn-settings" type="button">Open Wi-Fi settings</button></div>
+    <ol id="cn-steps" class="steps"><li>Reach board</li><li>Pick network</li><li>Board joins</li><li>Move computer</li><li>Connected</li></ol>
+
+    <div id="cn-reach" class="cn-body">
+      <h3 id="cn-reach-title"></h3>
+      <p id="cn-hotspot" class="hint"></p>
+      <ul id="cn-boards" class="boards"></ul>
+      <div class="row">
+        <button id="cn-join-hotspot" type="button" class="primary" data-idle>Join the board's Wi-Fi</button>
+        <button id="cn-joined-it" type="button" data-idle>I joined it from the Wi-Fi menu</button>
+      </div>
+      <form id="cn-address-form" class="address">
+        <label for="cn-address">Or by address</label>
+        <input id="cn-address" type="text" placeholder="192.168.4.1" autocomplete="off" spellcheck="false">
+        <button type="submit" data-idle>Connect</button>
+        <button id="cn-find" type="button" data-idle>Find boards</button>
+      </form>
+    </div>
+
+    <div id="cn-networks" class="cn-body" hidden>
+      <div class="list-head"><h3>Networks the board sees (2.4 GHz)</h3><button id="cn-scan" type="button" data-idle>Refresh</button></div>
+      <ul id="cn-list" class="networks"></ul>
+      <p id="cn-empty" class="hint"></p>
+      <form id="cn-join" class="address" hidden>
+        <input id="cn-pass" type="password" placeholder="Password" autocomplete="off" aria-label="Network password">
+        <button id="cn-join-button" type="submit" class="primary" data-idle></button>
+      </form>
+    </div>
+
+    <div id="cn-move" class="cn-body" hidden>
+      <h3 id="cn-move-title"></h3>
+      <p class="hint">Now this computer has to be on the same network. Public networks with a login page, or that isolate devices, will not work.</p>
+      <div class="row">
+        <button id="cn-move-button" type="button" class="primary" data-idle></button>
+        <button id="cn-already" type="button" data-idle>I am already on it</button>
+        <button id="cn-other" type="button" class="text" data-idle>Pick another network</button>
+      </div>
+    </div>
+
+    <div id="cn-done" class="cn-body" hidden>
+      <h3 id="cn-done-title"></h3>
+      <p id="cn-done-text" class="hint"></p>
+      <div class="row">
+        <button id="cn-decide" type="button" class="primary">Let the ESP32 decide</button>
+        <button id="cn-back" type="button" data-idle>Return to direct</button>
+        <button id="cn-leave" type="button" data-idle>Board leaves network</button>
+        <button id="cn-disconnect" type="button">Disconnect</button>
+      </div>
+      <p id="cn-previous" class="hint"></p>
+    </div>
+  </section>
+</div>
+<div id="confirm" class="veil top" hidden>
+  <section class="glass confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p>
+    <div class="row"><button id="confirm-yes" type="button" class="primary">Switch Wi-Fi</button><button id="confirm-no" type="button">Cancel</button></div>
+  </section>
+</div>
 <div id="dropveil" class="dropveil" hidden><span>Drop to preview the requests</span></div>
 <script type="module" src="/static/app.js"></script>
 </body>

@@ -29,6 +29,9 @@ def advance(sim: Simulation, remote: RemoteAllocator | None, target: float,
                 remote.begin_request(request)
             if remote.request_state(request.request_id) == "pending":
                 return True
+            failure = remote.request_failure(request.request_id)
+            if failure is not None:     # raise before stepping: the request stays pending, nothing is half done
+                raise failure
         sim.step()
     if halt is None or not halt():
         sim.advance_to(target)

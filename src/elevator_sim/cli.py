@@ -6,7 +6,7 @@ Commands
   score      compute the contract metrics from any team's output.csv
   validate   check a building JSON / requests CSV against the class contract
   benchmark  compare allocation algorithms over traffic presets and seeds
-  gui        open the interactive simulator (Tk window; --web for the 3D browser interface)
+  gui        open the interactive simulator (3D browser interface; --classic for the Tk window)
   esp        check the connection to the ESP32 allocator (PING + config + one request)
 """
 
@@ -113,12 +113,12 @@ def cmd_benchmark(args) -> int:
 
 
 def cmd_gui(args) -> int:
-    if args.web:
-        from .web.server import serve
-        return serve(_load_cfg(args), args.algorithm, args.transport, open_browser=not args.no_browser)
-    from .gui.app import launch
-    launch(_load_cfg(args), args.algorithm, args.transport)
-    return 0
+    if args.classic:
+        from .gui.app import launch
+        launch(_load_cfg(args), args.algorithm, args.transport)
+        return 0
+    from .web.server import serve
+    return serve(_load_cfg(args), args.algorithm, args.transport, open_browser=not args.no_browser)
 
 
 def cmd_esp(args) -> int:
@@ -188,8 +188,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     gu = sub.add_parser("gui", help="interactive simulator")
     alloc_opts(gu)
-    gu.add_argument("--web", action="store_true", help="3D interface in the web browser (default: Tk window)")
-    gu.add_argument("--no-browser", action="store_true", help="with --web: only print the address")
+    gu.add_argument("--classic", action="store_true", help="the Tk window (default: 3D page in the web browser)")
+    gu.add_argument("--web", action="store_true", help=argparse.SUPPRESS)          # the default now
+    gu.add_argument("--no-browser", action="store_true", help="only print the page's address")
     gu.set_defaults(fn=cmd_gui)
 
     e = sub.add_parser("esp", help="test the ESP32 connection")

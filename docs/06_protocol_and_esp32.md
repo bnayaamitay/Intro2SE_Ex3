@@ -153,6 +153,14 @@ The board answers from its own model of the building (`src/twin.cpp`), a line-by
 The ESP32 keeps working if a report is lost: the next report corrects the twin. After a board reset,
 the PC sends `SETTINGS` and the config again.
 
+## Losing the link in the web interface
+
+The board's twin lives in RAM and follows the run message by message. While the board decides, the PC keeps the
+messages it sent (configuration, requests, state reports). If the link drops, the run pauses. **Reconnect** opens a new
+connection and replays them to the board; **Continue with Python** replays them into a Python twin. Either way the next
+decision is made from the same state, so the output equals an uninterrupted run (tested against a fake board, not yet
+on hardware). A replay sends one line per message, so it takes longer the longer the run was.
+
 ## Firmware structure (`firmware/esp32_dispatcher/`)
 
 | File | Role |
@@ -173,8 +181,8 @@ Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 c
 1. Install the "esp32 by Espressif" board package and select *ESP32 Dev Module*.
 2. Open `firmware/esp32_dispatcher/esp32_dispatcher.ino` and upload it.
 3. Open the serial monitor (115200). The board starts its own WiFi `SmartElevator-ESP32`.
-4. Run `python -m elevator_sim gui`, join the board's WiFi and use **Connect to ESP32…** (from there the board can
-   also join your network), or join the board's WiFi and run `python -m elevator_sim esp` (uses `config/settings.json → remote.host`).
+4. Run `python -m elevator_sim gui` and click the status pill: connect directly to the board's WiFi, or have the board
+   join your network (`gui --classic` offers the same in its **Connect to ESP32…** window). Or join the board's WiFi and run `python -m elevator_sim esp` (uses `config/settings.json → remote.host`).
 
 ### Memory and timing budget
 * Static RAM: 110316 bytes of 327680 in the `esp32c6` build (WiFi stack included). `ProtocolHandler` ~53 KB (twin ~35 KB incl. the 10 KB planner

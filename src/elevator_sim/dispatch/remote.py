@@ -188,6 +188,7 @@ class RemoteAllocator(Allocator):
         self.algorithm = algorithm
         self.transport = transport
         self.latencies_ms: list[float] = []
+        self.history: list | None = None    # set to ``[]`` to keep the messages a new twin needs
         self.device = ""
         self.async_mode = executor is not None
         self._executor = executor if executor is not None else InlineExecutor(transport)
@@ -231,6 +232,31 @@ class RemoteAllocator(Allocator):
             if ok != "OK CONFIG":
                 raise ProtocolError(f"config rejected: {ok!r}")
         self._fire(job)
+        self._keep(config)
+
+    def _keep(self, message: ContractConfig | Request | ElevatorState) -> None:
+        if self.history is not None:
+            self.history.append(message)
+
+    def resume(self, history: list) -> None:
+        """Bring a freshly connected board to the state another allocator had, then carry on."""
+        self.history = list(history)
+        messages = [(dumps(m.to_dict()), isinstance(m, ElevatorState)) for m in history]
+
+        def job(transport: Transport) -> None:
+            for line, is_state in messages:
+                if is_state:
+                    transport.send(line)
+                    continue
+                reply = transport.request(line)
+                if reply.startswith("ERR"):
+                    raise ProtocolError(f"the board refused the replay: {reply}")
+        self._fire(job)
+
+    def request_failure(self, request_id: str) -> BaseException | None:
+        """Why a finished ``begin_request`` failed (``None`` if it did not)."""
+        future = self._inflight.get(request_id)
+        return future.exception() if future is not None and future.done() else None
 
     def _sync_explain(self, transport: Transport) -> None:
         """Tell the board to record scores only while somebody listens; silent if nobody ever did."""
@@ -280,12 +306,14 @@ class RemoteAllocator(Allocator):
         future = self._inflight.pop(req.request_id, None) or self.begin_request(req)
         self._inflight.pop(req.request_id, None)
         response, decision = future.result()
+        self._keep(req)
         if decision is not None and self.decision_sink is not None:
             self.decision_sink(decision)
         return response
 
     def on_state(self, state: ElevatorState) -> None:
         line = dumps(state.to_dict())
+        self._keep(state)
         self._fire(lambda transport: transport.send(line))
 
     def stats(self) -> dict[str, int]:
