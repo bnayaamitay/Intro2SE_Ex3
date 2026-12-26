@@ -274,6 +274,17 @@ def test_scan_times_out_when_the_radio_never_finishes(board):
     assert board.line() == "ERR scan-failed"
 
 
+def test_scan_after_a_timeout_works_again(board):
+    board.boot()
+    board.scan_net("Cafe", -60)
+    board._send("SCANMS", "60000")
+    assert board.cmd("WIFI SCAN") == "DEFERRED"
+    board.advance(8500)
+    assert board.line() == "ERR scan-failed"
+    board._send("SCANMS", "3000")
+    assert [n["ssid"] for n in scan_result(board)] == ["Cafe"]
+
+
 def test_scan_during_a_rejoin_cancels_it_instead_of_busy(board):
     board.boot()
     board.join("Home", "homepass1")

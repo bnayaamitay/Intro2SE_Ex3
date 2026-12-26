@@ -90,6 +90,23 @@ def provisioner(boards, clock=None):
     return BoardProvisioner(lambda hint: seen.append(hint) or boards, clock.now, clock.sleep), seen
 
 
+def test_join_never_reports_another_board_on_the_network():
+    prov, _ = provisioner([BoardInfo("10.0.0.7", 5005, "PONG other", 1.0)])
+    with pytest.raises(TimeoutError, match="cannot reach it"):
+        prov.join_network(FakeChannel(["OK WIFI JOINING", status_line()]), "Home", "secret123")
+
+
+def test_networksetup_timeout_does_not_show_the_password():
+    def fake_run(args, **_kwargs):
+        if args[1] == "-listallhardwareports":
+            return subprocess.CompletedProcess(args, 0, "Hardware Port: Wi-Fi\nDevice: en0\n", "")
+        raise subprocess.TimeoutExpired(args, 30)
+    with pytest.raises(RuntimeError) as err:
+        MacNetworksetup(run=fake_run).join("Home", "hunter2hunter2")
+    assert "hunter2hunter2" not in str(err.value)
+    assert err.value.__suppress_context__
+
+
 def test_join_success_over_serial_then_discovery():
     board = BoardInfo("10.0.0.9", 5005, "PONG x", 3.0)
     prov, hints = provisioner([board])

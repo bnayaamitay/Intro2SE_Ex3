@@ -123,6 +123,7 @@ struct EspWifiHal : sed::WifiHal {
     }
     return true;
   }
+  void scanAbort() override { esp_wifi_scan_stop(); }
   void scanEnd() override { WiFi.scanDelete(); }
   int rssi() override { return WiFi.RSSI(); }
   void ip(char* out, size_t n, bool ap) override {

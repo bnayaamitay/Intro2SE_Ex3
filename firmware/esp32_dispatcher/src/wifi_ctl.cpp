@@ -259,7 +259,10 @@ void WifiCtl::loop() {
   if (scanning_) {
     int r = hal_.scanPoll();
     if (r != -1) finishScan(r);
-    else if ((int32_t)(now - scanAt_) >= (int32_t)SCAN_TIMEOUT_MS) finishScan(-2);
+    else if ((int32_t)(now - scanAt_) >= (int32_t)SCAN_TIMEOUT_MS) {
+      hal_.scanAbort();                            // the radio may still be busy: the next scan needs it free
+      finishScan(-2);
+    }
   }
   if (pendingLeave_ && (int32_t)(now - phaseAt_) >= 0) {
     leaveNetwork();

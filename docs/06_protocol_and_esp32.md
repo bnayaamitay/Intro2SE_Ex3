@@ -31,7 +31,7 @@ The same text lines work over USB serial and TCP. Errors are always `ERR <code> 
 
 | Command | Reply | Notes |
 |---|---|---|
-| `WIFI?` | `WIFI {"mode":"sta\|ap","state":"idle\|joining\|failed","ssid":"..","ip":"..","rssi":-55,"saved":false,"host":"smartelevator.local"}` | no side effects; `mode` is `sta` while joining or joined (then `ip` is the address on that network), else `ap`; `saved` is always `false` |
+| `WIFI?` | `WIFI {"mode":"sta\|ap","state":"idle\|joining\|failed","ssid":"..","ip":"..","rssi":-55,"saved":false,"host":"smartelevator.local"}` | no side effects; `mode` is `sta` while joining or joined (then `ip` is the address on that network), else `ap` (then `ip` is the hotspot address, `192.168.4.1`); `saved` is always `false` |
 | `WIFI SET {"ssid":"..","pass":".."}` | `OK WIFI JOINING`, `ERR bad-ssid` (0 or over 32 bytes), `ERR bad-pass` (not empty and not 8..63 bytes), `ERR bad-json`, `ERR busy` (already joining) | asynchronous; nothing is stored; after a failed join the state is `failed` and the board is on its own WiFi only |
 | `WIFI AP` | `OK WIFI AP 192.168.4.1` | leaves the joined network about 200 ms later (the hotspot is on anyway) |
 | `WIFI CLEAR` | `OK WIFI CLEARED` | accepted for compatibility; there is nothing to erase |
@@ -43,7 +43,7 @@ asking; a dropped link is never read as "joined". Once the board reports its new
 (that address, `smartelevator.local`, /24 scan), never at `192.168.4.1`. A network that uses `192.168.4.x` itself
 clashes with the hotspot and is reported as such (use the direct way).
 
-**`WIFI SCAN`** is asynchronous: the firmware starts the radio scan (about 2-4 s, given up after 8 s with
+**`WIFI SCAN`** is asynchronous: the firmware starts the radio scan (about 2-4 s, stopped and given up after 8 s with
 `ERR scan-failed`), keeps pumping serial/TCP and `loop()`, and writes the reply line to whoever asked when the scan is
 done (the PC waits up to 12 s). The hotspot stays up (the radio already runs AP+STA; a TCP client on the hotspot may
 see a short stall while the radio visits the other channels). While a scan runs, `WIFI SCAN`, `WIFI SET` and `WIFI AP`
@@ -177,7 +177,7 @@ Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 c
    also join your network), or join the board's WiFi and run `python -m elevator_sim esp` (uses `config/settings.json → remote.host`).
 
 ### Memory and timing budget
-* Static RAM (about 58 KB, was about 131 KB): `ProtocolHandler` ~53 KB (twin ~35 KB incl. the 10 KB planner
+* Static RAM: 110316 bytes of 327680 in the `esp32c6` build (WiFi stack included). `ProtocolHandler` ~53 KB (twin ~35 KB incl. the 10 KB planner
   world, JSON pool 512 x 32 B = 16 KB) plus one shared 6 KB line buffer (TCP client, or USB serial when no
   client is connected). The first build overflowed the ESP32 `dram0_0_seg` by 56 KB, because the WiFi stack
   already claims most of the static DRAM. `static_assert`s in `twin.h` and `protocol.h` guard these sizes.

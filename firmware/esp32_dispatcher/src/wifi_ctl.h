@@ -49,6 +49,7 @@ struct WifiHal {
   virtual bool scanStart() = 0;                                // false: the radio refused
   virtual int scanPoll() = 0;                                  // -1 still running, -2 failed, else number of results
   virtual bool scanGet(int index, ScanEntry* entry) = 0;
+  virtual void scanAbort() = 0;                                // stop a scan that did not finish in time
   virtual void scanEnd() = 0;                                  // free the results
 };
 

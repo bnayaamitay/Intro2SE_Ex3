@@ -53,8 +53,12 @@ class MacNetworksetup(HostWifi):
         return out.split(":", 1)[1].strip() if out.startswith("Current Wi-Fi Network:") else None
 
     def join(self, ssid: str, password: str) -> None:
-        result = self._run(["networksetup", "-setairportnetwork", self._device(), ssid, password],
-                           capture_output=True, text=True, timeout=30)
+        device = self._device()
+        try:
+            result = self._run(["networksetup", "-setairportnetwork", device, ssid, password],
+                               capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired:    # its text holds the whole command line, password included
+            raise RuntimeError("Joining that WiFi took too long. Join it from the WiFi menu instead.") from None
         text = (result.stdout + result.stderr).strip()
         if result.returncode != 0 or "Failed" in text or "Could not" in text:
             raise RuntimeError("This computer could not join that WiFi. Join it from the WiFi menu instead.")

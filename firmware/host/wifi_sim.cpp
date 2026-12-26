@@ -27,7 +27,7 @@ struct FakeHal : sed::WifiHal {
   int services = 0, apStarts = 0;
   std::vector<sed::ScanEntry> seen;
   uint32_t scanMs = 3000, scanBegan = 0;
-  bool scanning = false, scanFail = false;
+  bool scanning = false, scanFail = false, radioBusy = false;   // radioBusy: a scan is still on the air
   int scanStarts = 0, scanEnds = 0;
   uint32_t millis() override { return now; }
   void purgeStored() override { stored.clear(); }
@@ -45,8 +45,8 @@ struct FakeHal : sed::WifiHal {
   int rssi() override { return -55; }
   void ip(char* out, size_t n, bool isAp) override { snprintf(out, n, "%s", isAp ? "192.168.4.1" : "192.168.1.50"); }
   bool scanStart() override {
-    if (scanFail) return false;
-    scanning = true;
+    if (scanFail || radioBusy) return false;
+    scanning = radioBusy = true;
     scanBegan = now;
     scanStarts++;
     return true;
@@ -54,9 +54,11 @@ struct FakeHal : sed::WifiHal {
   int scanPoll() override {
     if (scanFail) return -2;
     if (now - scanBegan < scanMs) return -1;
+    radioBusy = false;
     return (int)seen.size();
   }
   bool scanGet(int i, sed::ScanEntry* e) override { *e = seen[(size_t)i]; return true; }
+  void scanAbort() override { radioBusy = false; }
   void scanEnd() override { scanning = false; scanEnds++; }
 };
 
@@ -90,7 +92,7 @@ int main() {
     else if (f[0] == "SCANFAIL") hal.scanFail = f[1] == "1";
     else if (f[0] == "BOOT") {
       delete ctl;
-      hal.connected = hal.trying = hal.ap = false;
+      hal.connected = hal.trying = hal.ap = hal.radioBusy = false;
       hal.apStarts = 0;
       hal.linkUp = true;
       ctl = new sed::WifiCtl(hal);

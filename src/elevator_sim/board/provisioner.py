@@ -82,9 +82,9 @@ class BoardProvisioner:
         """``board_join``, then find the board at its new address (never at its hotspot address)."""
         ip = self.board_join(channel, ssid, password, on_progress, reopen)
         on_progress("Joined. Looking for the board on the network…")
-        boards = [b for b in self._discover(ip) if b.host != AP_HOST]
-        if boards:
-            return next((b for b in boards if b.host == ip), boards[0])
+        board = next((b for b in self._discover(ip) if b.host == ip), None)
+        if board is not None:
+            return board          # never another board: ``ip`` is not the hotspot address (checked in board_join)
         raise TimeoutError(f"The board joined {ssid} at {ip} but this computer cannot reach it. "
                            "Make sure this computer is on the same network, then press Find boards.")
 
