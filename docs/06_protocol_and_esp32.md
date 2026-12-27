@@ -14,8 +14,9 @@
 * Power makes no difference: a wall charger and the computer's USB port behave the same, and the USB cable is never
   needed for setup or running.
 * The single radio follows the other network's channel, so clients of the board's hotspot can drop for a moment
-  while it joins. An earlier firmware was run on a real ESP32-C6 in station mode (round trip over WiFi 58.13 ms on
-  average, max 246.65 ms, see `07_results.md`); the always-on hotspot has so far been tested only as a host build.
+  while it joins. The recorded run in `challenge/` used firmware 2.0.0 on a real ESP32-C6 in station mode (round trip over WiFi
+  58.13 ms on average, 246.65 ms at most, see [`07_results.md`](07_results.md#76-four-elevator-challenge-another-teams-building)). The automatic
+  tests of the hotspot use a host build, not hardware.
 * The same protocol also works over **USB serial** (115200 baud). While a TCP client is connected, the serial
   port accepts only `PING`, `STATS` and `WIFI*` (everything else gets `ERR busy`).
 * **One TCP client at a time.** A second connection gets `ERR busy` and is closed, unless the first one has been
@@ -82,19 +83,37 @@ The contract has no `type` field, so the board recognises a message by its keys,
 
 | PC → allocator | Reply |
 |---|---|
-| `PING` | `PONG SmartElevatorESP32 2.0.0` |
+| `PING` | `PONG SmartElevatorESP32 2.1.0` |
 | `SETTINGS {…}` (optional, before the config) | `OK SETTINGS` |
 | contract `SimulationConfig` `{"seed":…, "building":{…}}` | `OK CONFIG` |
 | contract `Request` `{"request_id","time_s","src","dst"}` | contract `Response` `{"request_id","elevator_id"}` |
-| contract `ElevatorState` `{"elevator_id","time_s","floor","queue",…}` | *(no reply)* |
-| `STATS` | `STATS requests=… states=… corrections=… errors=… avg_us=… max_us=…` |
+| contract `ElevatorState` `{"elevator_id","time_s","floor","queue",…}` | *(never a reply, also when it is wrong)* |
+| `STATS` | `STATS requests=… states=… corrections=… errors=… avg_us=… max_us=… park_avg_us=… park_max_us=…` |
 | `EXPLAIN 1` / `EXPLAIN 0` | `OK EXPLAIN` |
 | `SCORES` | `SCORES {…}` or `ERR no scores` |
-| anything invalid | `ERR <reason>` (for an `ElevatorState`, only counted in `errors`) |
+| anything else that is invalid | `ERR <reason>`, followed by ` request_id=<id>` if the message had one |
 
 `SETTINGS` carries the project parameters that the contract does not define: `algorithm`
 (`mci`, `greedy`, `nearest`, `round_robin`), the objective weights, `monotone_ride`, the parking
-parameters and `mean_weight_kg` (used to limit capacity by weight).
+parameters and `mean_weight_kg` (used to limit capacity by weight). Version 2.1.0 added five keys: `route_end_load_weight`,
+`uniform_prior_weight`, `unavailable_prob`, `busy_weight` and `min_gain_s`.
+
+### Reply rules
+
+* **A state report never gets a reply.** A wrong, too long or early report is only counted in `errors`. Every other line gets exactly
+  one reply. So a bad report can never shift the following replies by one line.
+* **Errors name their request:** `ERR no elevator serves 0->99 request_id=R0002`. The PC skips replies that belong to another message.
+* **A repeated `request_id`** (one of the last 256) gets the same car again and adds no passenger. The PC can safely ask again.
+* **The answer is sent first.** After a `Response` the board decides where the idle cars should wait, before it reads the next line.
+
+`STATS` reports the two times separately. `avg_us` / `max_us` is the time to answer a `Request`; `park_avg_us` / `park_max_us` is the
+parking work after it. Averages are per request and rounded down to whole microseconds.
+
+### Old firmware
+
+The program needs firmware **2.1.0** or newer, because older versions have the old algorithm and refuse the new settings. If a board
+answers `PONG` with an older version, the command line, the 3D page and the classic window say that the board must be flashed again:
+connect it with the USB cable and run `pio run -d firmware -e esp32c6 -t upload`.
 
 ### Per-car values of a decision (for a display)
 
@@ -115,12 +134,12 @@ The board validates the config like Python does: unknown keys, duplicate ids, ca
 building, an `initial_floor` the car does not serve, and `min > mean` boarding are all rejected. A
 `Request` that no car can serve gets `ERR no elevator serves a->b`.
 
-Example session (`>` PC, `<` board):
+Example session with the host build (`>` PC, `<` allocator; the config is shortened):
 
 ```
 > PING
-< PONG SmartElevatorESP32 2.0.0
-> SETTINGS {"algorithm":"mci","wait_weight":1.0,"ride_weight":1.0,"fairness_threshold_s":60.0,"fairness_weight":0.05,"route_end_weight":0.5,"monotone_ride":false,"parking":true,"idle_delay_s":3.0,"demand_window_s":600.0,"lobby_prior_weight":1.0,"mean_weight_kg":75.0}
+< PONG SmartElevatorESP32 2.1.0
+> SETTINGS {"algorithm":"mci","wait_weight":1.0,"ride_weight":1.0,"fairness_threshold_s":60.0,"fairness_weight":0.05,"route_end_weight":0.1,"route_end_load_weight":0.2,"monotone_ride":false,"parking":true,"idle_delay_s":0.0,"demand_window_s":600.0,"lobby_prior_weight":1.0,"uniform_prior_weight":0.2,"unavailable_prob":0.3,"busy_weight":0.5,"min_gain_s":0.2,"mean_weight_kg":75.0}
 < OK SETTINGS
 > {"seed":42,"building":{"name":"Ariel Tower","floors":{"min":0,"max":19},"elevators":[…]}}
 < OK CONFIG
@@ -129,28 +148,31 @@ Example session (`>` PC, `<` board):
 > {"elevator_id":"E1","time_s":3.1,"floor":0,"queue":[0,7],"persons":0,"load_kg":0.0}
 > {"elevator_id":"E1","time_s":8.6,"floor":0,"queue":[7],"persons":1,"load_kg":81.2}
 > STATS
-< STATS requests=1 states=2 corrections=0 errors=0 avg_us=3 max_us=3
+< STATS requests=1 states=2 corrections=0 errors=0 avg_us=2 max_us=2 park_avg_us=8 park_max_us=8
+> {"request_id":"R0002","time_s":9,"src":0,"dst":99}
+< ERR no elevator serves 0->99 request_id=R0002
 ```
 
-Here the departure report at 8.6 s matches the twin exactly (doors open 2.0 s + one person boarding
-1.0 s + doors close 2.5 s, from 3.1 s), so no correction was needed. Had the person needed 1.4 s to
+The times in this `STATS` line were measured on a PC. The departure report at 8.6 s matches the twin exactly (doors open 2.0 s +
+one person boarding 1.0 s + doors close 2.5 s, from 3.1 s), so no correction was needed. Had the person needed 1.4 s to
 board, the report would have said 9.0 s and the twin would have been re-timed (`corrections=1`).
 
 ## The digital twin on the board
 
-The board answers from its own model of the building (`src/twin.cpp`), a line-by-line port of
-`TwinAllocator` + `Simulation(twin=True)`:
+The board answers from its own model of the building (`src/twin.cpp`, `src/sync.cpp`), a line-by-line port of
+`TwinAllocator`, `TwinSync` and `Simulation(twin=True)`:
 
 1. On a `Request`: advance the twin to `time_s`, register the person, evaluate every car with MCI
    (`planner.cpp`), insert the person into the chosen car the way the building's car controller
-   would, and reply.
+   would, and reply. Then decide where the free cars wait (`traffic.cpp`).
 2. On an `ElevatorState`: advance the twin, then **reconcile**. If the report shows the car left a stop
    (or became idle) at a different time than the twin assumed, which happens because boarding times are
    random, the twin's stop is closed and the car re-timed. If the reported `queue` differs from the
    twin's stops, the twin is re-ordered to it. People whose stop disappeared are treated as already
-   picked up or delivered.
+   picked up or delivered. The `floor` of every report is used, also when the queue is empty (firmware 2.0.0 ignored it then).
 
-The ESP32 keeps working if a report is lost: the next report corrects the twin. After a board reset,
+The ESP32 keeps working if reports are lost, late or repeated: the next report corrects the twin, and a car that stops reporting gets
+no calls for a while ([details](04_allocation_algorithm.md#running-behind-the-class-contract-the-digital-twin)). After a board reset,
 the PC sends `SETTINGS` and the config again.
 
 ## Losing the link in the web interface
@@ -168,14 +190,16 @@ on hardware). A replay sends one line per message, so it takes longer the longer
 | `esp32_dispatcher.ino` | hardware glue: WiFi/NVS/mDNS interface for `WifiCtl`, TCP server (one client), serial console, LED feedback, periodic stats |
 | `src/wifi_ctl.h/.cpp` | always-on hotspot, non-blocking join state machine, `WIFI*` commands (hardware-independent) |
 | `src/planner.h/.cpp` | Kinematics plus the MCI insertion search. Per-car parameters and served floors |
-| `src/twin.h/.cpp` | Digital twin: motion profiles, car state machine, parking, reconcile |
+| `src/traffic.h/.cpp` | Recent demand and the parking decision (integer arithmetic) |
+| `src/twin.h/.cpp` | Digital twin: motion profiles, car state machine, answering a request |
+| `src/sync.cpp` | Correcting the twin from state reports, silent cars, buildings that do not park |
 | `src/json.h/.cpp` | Small heap-free JSON reader (fixed node pool) |
 | `src/protocol.h/.cpp` | Message recognition, validation, replies (`ProtocolHandler`) |
 | `../platformio.ini` | PlatformIO build as an alternative to the Arduino IDE: `pio run -e esp32dev -t upload` (classic ESP32) or `pio run -e esp32c6 -t upload` (ESP32-C6) |
 
-Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 cars, 128 live passengers (twin and planner world), 256 stop slots, 256 traffic events,
-512 JSON nodes, 64 stops per plan, 128 floors). Floating-point operations are written in the same order as in Python and compiled with
-`-ffp-contract=off`, so both twins stay bit-for-bit equal.
+Everything is portable C++ (compiles as C++11 and later) with fixed arrays: 16 cars, 128 live passengers, 320 stops for all cars
+together, 512 calls in the demand window, 512 JSON nodes, 128 floors. Floating-point operations are written in the same order as in Python and compiled with
+`-ffp-contract=off`, so that both twins stay equal.
 
 ### Flashing with the Arduino IDE
 1. Install the "esp32 by Espressif" board package and select *ESP32 Dev Module*.
@@ -185,15 +209,18 @@ Everything is portable C++ (compiles as C++11 and later) with fixed arrays (16 c
    join your network (`gui --classic` offers the same in its **Connect to ESP32…** window). Or join the board's WiFi and run `python -m elevator_sim esp` (uses `config/settings.json → remote.host`).
 
 ### Memory and timing budget
-* Static RAM: 110316 bytes of 327680 in the `esp32c6` build (WiFi stack included). `ProtocolHandler` ~53 KB (twin ~35 KB incl. the 10 KB planner
-  world, JSON pool 512 x 32 B = 16 KB) plus one shared 6 KB line buffer (TCP client, or USB serial when no
-  client is connected). The first build overflowed the ESP32 `dram0_0_seg` by 56 KB, because the WiFi stack
-  already claims most of the static DRAM. `static_assert`s in `twin.h` and `protocol.h` guard these sizes.
-* Overflow is handled safely: a 129th simultaneous passenger gets `ERR capacity full (128 passengers)`
-  (nothing is overwritten), a config with more than 512 JSON nodes gets `ERR too many JSON nodes` (a 16-car
+* Static RAM: 120148 bytes of 327680 (36.7%) in the `esp32c6` build of 2.1.0, WiFi stack included; flash 1138461 bytes of 1310720 (86.9%).
+  Of the RAM, `ProtocolHandler` (JSON pool, twin and demand window) takes 53472 bytes, the working memory of the search 8008 bytes and the shared
+  line buffer 6144 bytes. The first build of all overflowed the ESP32 `dram0_0_seg` by 56 KB, because the WiFi stack
+  already claims most of the static DRAM. `static_assert`s in `protocol.h` guard these sizes.
+* Overflow is handled safely. With 128 people in the table a further call still gets a valid car (the one that finishes its
+  plan first), but the twin does not follow that person. A report that does not fit into the stop table is ignored and counted. A config with more than
+  512 JSON nodes gets `ERR too many JSON nodes` (a 16-car
   config fits when each car lists up to ~18 floors; use `{"min","max"}` ranges for more), and a line over
   6 KB gets `ERR line-too-long`.
-  Peak use in the repo's scenarios: 18 live passengers, 125 traffic events, 20 stop slots.
-* Work per call: `O(K·n³)` with `n` ≈ 5–15 stops. On the PC host build a decision takes 3–20 µs (measured).
-  ESP32 doubles are software-emulated, so we estimate roughly 1–20 ms per decision (not measured on a board), far below what a person
-  at a kiosk notices.
+  Peak use in the benchmark (5 seeds) and the challenge: 21 live passengers, 140 calls in the window, 24 stops, 8 of them in one car.
+* Work per call: `O(K·n²)` for the answer, then `O(F²)` for each free car (at most 8) to decide where it waits.
+* **Time on a real board:** firmware **2.0.0** (the older algorithm) needed 1376 µs, about 1.38 ms, per call on average on an ESP32-C6
+  (`challenge/metrics_esp32_board.json`), far below what a person at a kiosk notices. **Firmware 2.1.0 has not been timed on a board yet.**
+* **Time on the PC (host build), not comparable with the board:** 2.1.0 needs 0–1 µs for an answer and 0–2 µs for the parking after it, on
+  average ([all timings](07_results.md#75-computing-time)).
