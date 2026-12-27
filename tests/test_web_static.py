@@ -75,3 +75,24 @@ print(JSON.stringify([scale, cards.map((c) => c.gapText), cards[1].fraction, vm.
 ''', encoding="utf-8")
     out = subprocess.run([str(JSC), "-m", str(script)], capture_output=True, text=True, timeout=30, check=True)
     assert out.stdout.strip() == '[0.5,["+0.5","best",""],0,20,0.5]'
+
+
+@pytest.mark.skipif(not JSC.exists(), reason="no JavaScript engine")
+def test_auto_scan_once_per_connection_never_after_a_join_and_honest_hint(tmp_path):
+    script = tmp_path / "scan.mjs"
+    script.write_text(f'''
+import * as vm from "{STATIC / 'viewmodel.js'}";
+const link = (more) => ({{ state: "connected", busy: false, scanned: false, scan: "", networks: [], ...more }});
+const auto = new vm.AutoScan();
+const see = (l) => {{ auto.observe(l); return auto.take(l); }};
+const lost = link({{ state: "lost" }}), listed = link({{ scanned: true, networks: [1] }});
+const takes = [link({{ busy: true }}), link(), link({{ scan: "failed" }}), link(), lost, link(), link(),
+  lost, listed, listed, lost, link({{ joined: {{ ssid: "x" }} }})].map(see);
+const hints = [link(), link({{ scan: "running" }}), link({{ scan: "failed" }}), link({{ scanned: true }}),
+  link({{ scanned: true, networks: [1] }})].map(vm.networksHint);
+print(JSON.stringify([takes, hints]));
+''', encoding="utf-8")
+    out = subprocess.run([str(JSC), "-m", str(script)], capture_output=True, text=True, timeout=30, check=True)
+    assert out.stdout.strip() == (
+        '[[false,true,false,false,false,true,false,false,true,false,false,false],["","Scanning…",'
+        '"The scan did not finish. Press Refresh to try again.","The board sees no 2.4 GHz networks.",""]]')

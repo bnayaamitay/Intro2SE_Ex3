@@ -21,8 +21,9 @@ import subprocess
 import time
 from abc import ABC, abstractmethod
 from concurrent.futures import Future
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from ..config import Settings, SimulationConfig
 from ..contract import ContractConfig, ContractError, ElevatorState, Request, Response
@@ -160,6 +161,11 @@ class Transport(ABC):
         """``receive`` that should not wait beyond ``deadline`` (a ``time.monotonic`` value)."""
         return self.receive()
 
+    @contextmanager
+    def reply_timeout(self, seconds: float) -> Iterator[None]:
+        """Wait up to ``seconds`` for replies inside the block (only links with a read timeout care)."""
+        yield
+
     def close(self) -> None:
         pass
 
@@ -198,6 +204,15 @@ class TcpTransport(Transport):
         self.sock.settimeout(max(0.001, deadline - time.monotonic()))
         try:
             return self.receive()
+        finally:
+            self.sock.settimeout(previous)
+
+    @contextmanager
+    def reply_timeout(self, seconds: float) -> Iterator[None]:
+        previous = self.sock.gettimeout()
+        self.sock.settimeout(seconds)
+        try:
+            yield
         finally:
             self.sock.settimeout(previous)
 

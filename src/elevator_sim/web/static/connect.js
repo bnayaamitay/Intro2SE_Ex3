@@ -1,9 +1,11 @@
 // The board connection wizard and the "link lost" banner. The server holds the facts (``link`` events);
 // this file only picks which step to show. Network names are inserted with textContent only.
 import { $, el } from "./panels.js";
+import { AutoScan, networksHint } from "./viewmodel.js";
 
 const HOTSPOT = "192.168.4.1";
-let post, toast, link = null, sim = null, picked = null, confirmed = null, autoScanned = false, autoFound = false;
+let post, toast, link = null, sim = null, picked = null, confirmed = null, autoFound = false;
+const autoScan = new AutoScan();
 
 const send = (op, body = {}) => post("/api/board", { op, ...body }).catch((error) => toast(error.message));
 const lockIcon = () => $("lock-icon").content.firstElementChild.cloneNode(true);
@@ -26,6 +28,7 @@ function closeSheet() {
 
 export function updateLink(next) {
   link = next;
+  autoScan.observe(link);
   render();
 }
 
@@ -111,10 +114,7 @@ function renderReach(way) {
 }
 
 function renderNetworks() {
-  if (!link.scanned && !link.busy && !autoScanned && link.state === "connected") {
-    autoScanned = true;
-    send("scan");
-  }
+  if (autoScan.take(link)) send("scan");
   const chosen = link.networks.find((net) => net.ssid === picked);
   $("cn-list").replaceChildren(...link.networks.map((net) => {
     const bars = el("span", "signal", ...[1, 2, 3, 4].map((n) => el("i", n <= net.bars ? "lit" : "")));
@@ -130,7 +130,7 @@ function renderNetworks() {
     });
     return el("li", "", row);
   }));
-  text("cn-empty", link.networks.length ? "" : link.scanned ? "The board sees no 2.4 GHz networks." : "Scanning…");
+  text("cn-empty", networksHint(link));
   $("cn-join").hidden = !chosen;
   if (chosen) {
     $("cn-pass").hidden = chosen.open;

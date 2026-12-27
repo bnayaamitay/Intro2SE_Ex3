@@ -117,6 +117,18 @@ def test_shared_way_from_scan_to_the_board_on_the_new_network(page):
     page.wait(lambda: page.link()["state"] == "disconnected" and page.board.joined == "")
 
 
+def test_refresh_after_a_drop_on_the_shared_network_reaches_the_board(page):
+    direct(page)
+    page.board_op("join", ssid="HomeNet", password=GOOD_PASSWORD)
+    page.wait(lambda: page.link()["joined"] and not page.link()["busy"])
+    page.board_op("move_computer", confirm=True)
+    page.wait(page.connected(STATION_IP))
+    page.board.drop()
+    page.wait(lambda: page.link()["state"] == "lost")
+    page.board_op("scan")                                # the hotspot is out of reach from HomeNet
+    page.wait(lambda: page.link()["networks"])
+
+
 def test_picking_another_network_starts_the_shared_way_over(page):
     direct(page)
     page.board_op("join", ssid="HomeNet", password=GOOD_PASSWORD)
@@ -160,6 +172,27 @@ def test_find_offers_the_board_that_answers(page):
     page.board_op("find")
     page.wait(lambda: page.link()["boards"])
     assert page.link()["boards"][0]["host"] == AP_HOST
+
+
+def test_find_without_a_board_is_not_an_error_and_points_to_its_wifi(page):
+    page.board_op("find")
+    page.wait(lambda: page.link()["status"].startswith("No board") and not page.link()["busy"])
+    assert page.link()["level"] == "off" and f"join the board's Wi-Fi {AP_SSID}" in page.link()["status"]
+
+
+def test_the_page_knows_whether_a_scan_runs_or_failed(page, monkeypatch):
+    direct(page)
+    assert page.link()["scan"] == ""
+    answer = page.board._wifi
+    monkeypatch.setattr(page.board, "_wifi", lambda text: "ERR scan-failed" if text == "WIFI SCAN" else answer(text))
+    page.board_op("scan")
+    page.wait(lambda: page.link()["scan"] == "failed")
+    assert page.link()["state"] == "connected" and not page.link()["scanned"]
+    monkeypatch.setattr(page.board, "_wifi", answer)
+    running = page.do(lambda: (page.engine.wizard.command("scan", {}), page.engine.wizard.state())[1])
+    assert running["scan"] == "running"
+    page.wait(lambda: page.link()["networks"])
+    assert page.link()["scan"] == ""
 
 
 def test_unreachable_address_gives_up_and_can_be_cancelled(page):

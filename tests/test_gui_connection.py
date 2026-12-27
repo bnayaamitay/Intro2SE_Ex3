@@ -1,5 +1,6 @@
 """Board discovery helpers, the Tk mailbox, CSV replay and the connect presenter (no display needed)."""
 
+import errno
 import threading
 from pathlib import Path
 
@@ -399,3 +400,14 @@ def test_scan_retries_on_busy_and_says_so(pyserial_installed, monkeypatch):
     assert drive(ui, lambda: view.networks is not None)
     assert [n.ssid for n in view.networks] == ["Home"]
     assert any("busy, retrying" in t for _, t in view.status)
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), TimeoutError("timed out"),
+                                   TimeoutError(errno.ETIMEDOUT, "Operation timed out")])
+def test_a_bare_timeout_says_the_board_did_not_answer(error):
+    assert ConnectPresenter._message(error) == "The board did not answer."
+
+
+def test_our_own_timeout_message_is_kept():
+    text = "The board did not finish joining the network in time."
+    assert ConnectPresenter._message(TimeoutError(text)) == text

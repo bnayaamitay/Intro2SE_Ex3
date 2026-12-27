@@ -1,9 +1,11 @@
 """The one shared link to the board: single client, B2 (reconnect), B3 (find while connected), async requests."""
 
 import threading
+import time
 
 import pytest
 
+from elevator_sim.board.channel import SessionChannel
 from elevator_sim.board.discovery import discover
 from elevator_sim.board.session import BoardSession, LinkState
 from elevator_sim.contract import Request
@@ -172,3 +174,26 @@ def test_remote_allocator_async_error_is_kept_not_raised(board, cfg):
     s.disconnect()
     with pytest.raises(ProtocolError):
         RemoteAllocator._parse_response(Request(1.0, "R3", 0, 3), "ERR no elevator serves 0->3")
+
+
+class SlowScanBoard(FakeBoardServer):
+    """Answers ``WIFI SCAN`` later than the session's usual reply timeout."""
+
+    def _reply(self, text):
+        if text == "WIFI SCAN":
+            time.sleep(1.0)
+            return "WIFI SCAN []"
+        return super()._reply(text)
+
+
+def test_a_slow_scan_gets_a_longer_timeout_for_that_request_only():
+    srv, box = SlowScanBoard(), Mailbox()
+    s = BoardSession(box.post, timeout=0.4, heartbeat_s=0.1)
+    s.connect("127.0.0.1", srv.port)
+    assert box.pump(lambda: s.connected)
+    assert SessionChannel(s).request("WIFI SCAN", 5.0) == "WIFI SCAN []"
+    assert s.submit(lambda tr: tr.sock.gettimeout()).result(3) == 0.4
+    box.pump(lambda: False, 0.3)                    # heartbeats go on over the same link
+    assert s.connected and srv.accepted == 1
+    s.disconnect()
+    srv.close()

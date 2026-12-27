@@ -84,6 +84,9 @@ class ConnectPresenter:
     unreachable_hint = ("Could not reach the board. Plug it in with USB, join its own hotspot (Board hotspot tab) "
                         "or connect to it first, then press Scan.")
     empty_scan_hint = "The board sees no 2.4 GHz networks. Move it closer, or type the name under Other network."
+    no_board_hint = ("No board found on this network. Is it powered and on the same WiFi? "
+                     "You can always use the board's own Wi-Fi instead.")
+    no_board_level = "error"
 
     def __init__(self, session: BoardSession, provisioner: BoardProvisioner, host_wifi: HostWifi, ui,
                  view: ConnectView, port: int, store: Path | None = None,
@@ -192,7 +195,8 @@ class ConnectPresenter:
 
     @staticmethod
     def _message(exc: BaseException) -> str:
-        if isinstance(exc, TimeoutError) and not str(exc):
+        # A socket or system timeout says only "timed out"; our own TimeoutErrors explain themselves.
+        if isinstance(exc, TimeoutError) and (exc.errno is not None or str(exc) in ("", "timed out")):
             return "The board did not answer."
         return str(exc) or exc.__class__.__name__
 
@@ -219,8 +223,7 @@ class ConnectPresenter:
             if boards:
                 self.view.show_status(f"Found {len(boards)} board(s).", "ok")
             else:
-                self.view.show_status("No board found on this network. Is it powered and on the same WiFi? "
-                                      "You can always use the board's own Wi-Fi instead.", "error")
+                self.view.show_status(self.no_board_hint, self.no_board_level)
         self._run(work, done)
 
     def scan(self, via_usb: bool | None = None) -> None:

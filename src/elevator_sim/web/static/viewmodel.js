@@ -238,3 +238,27 @@ function follow(y, v, target, settle, dt) {
   if (x !== 0 && (next - target) * x < 0) return { y: target, v: 0 };
   return { y: next, v: (v - w * k) * fade };
 }
+
+// On "Pick network" the wizard scans by itself once per connection, so the list is live; after a failure only
+// Refresh scans again. Never after a join: a scan starts the shared way over, which is the user's choice.
+export class AutoScan {
+  done = false;
+
+  observe(link) {
+    if (link.state !== "connected") this.done = false;
+  }
+
+  take(link) {
+    if (this.done || link.joined || link.busy || link.state !== "connected") return false;
+    this.done = true;
+    return true;
+  }
+}
+
+// The line under the network list.
+export function networksHint(link) {
+  if (link.scan === "running") return "Scanning…";
+  if (link.networks.length) return "";
+  if (link.scan === "failed") return "The scan did not finish. Press Refresh to try again.";
+  return link.scanned ? "The board sees no 2.4 GHz networks." : "";
+}

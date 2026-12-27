@@ -6,7 +6,7 @@ import glob
 import time
 from typing import Callable, Protocol
 
-from ..dispatch.remote import TcpTransport
+from ..dispatch.remote import TcpTransport, Transport
 
 
 class Channel(Protocol):
@@ -45,7 +45,10 @@ class SessionChannel:
         self._session = session
 
     def request(self, line: str, timeout: float = 3.0) -> str:
-        return self._session.submit(lambda tr: tr.request(line)).result(timeout + 1)
+        def job(transport: Transport) -> str:
+            with transport.reply_timeout(timeout):      # this request only, e.g. a slow WiFi scan
+                return transport.request(line)
+        return self._session.submit(job).result(timeout + 1)
 
     def close(self) -> None:
         pass

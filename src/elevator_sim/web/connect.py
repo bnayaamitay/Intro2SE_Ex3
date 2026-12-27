@@ -86,6 +86,7 @@ class WebConnectView:
         self.boards: list[BoardInfo] = []
         self.networks: list[ScanNetwork] = []
         self.scanned = False
+        self.scan_state = ""                        # "", "running" or "failed": the latest scan
         self.changed = True
 
     def show_status(self, text: str, level: str) -> None:
@@ -97,6 +98,8 @@ class WebConnectView:
         self.busy, self.changed = busy, True
         if not busy:
             self.joining = False
+            if self.scan_state == "running":        # no list arrived: an error or Cancel
+                self.scan_state = "failed"
 
     def show_boards(self, boards: list[BoardInfo]) -> None:
         """Replace the list of detected boards."""
@@ -105,6 +108,7 @@ class WebConnectView:
     def show_networks(self, networks: list[ScanNetwork]) -> None:
         """Replace the list of networks the board sees."""
         self.networks, self.scanned, self.changed = list(networks), True, True
+        self.scan_state = ""
 
     def show_hotspot_card(self) -> None:
         """The board is back on its hotspot only."""
@@ -116,6 +120,9 @@ class ConnectionWizard(ConnectPresenter):
 
     unreachable_hint = "Could not reach the board. Join its own Wi-Fi or connect to it first, then scan again."
     empty_scan_hint = "The board sees no 2.4 GHz networks. Move it closer and scan again."
+    no_board_hint = (f"No board on this network yet. A freshly powered board is only on its own Wi-Fi: "
+                     f"join the board's Wi-Fi {AP_SSID}.")
+    no_board_level = "off"                      # expected right after power-up, not a failure
 
     def __init__(self, session: BoardSession, access: BoardAccess, port: int,
                  on_ssid: Callable[[str], None] = lambda ssid: None, now: Callable[[], float] = time.monotonic):
@@ -130,6 +137,7 @@ class ConnectionWizard(ConnectPresenter):
         self.manual = ""                                # network to pick by hand after a failed switch
         self.previous = ""                              # this computer's network before the board's Wi-Fi
         self._password = ""
+        self._last_host = ""                            # where the board was last connected
         self._now, self._on_ssid = now, on_ssid
         self._target, self._deadline, self._retry_at = "", 0.0, 0.0
         session.add_listener(self._link_changed)
@@ -138,6 +146,11 @@ class ConnectionWizard(ConnectPresenter):
     def _channel(self, via_usb: bool) -> Channel:
         if self.session.connected:
             return SessionChannel(self.session)
+        if self._last_host not in ("", AP_HOST):        # on a shared network the hotspot is out of reach
+            try:
+                return self.access.open_channel(self._last_host, self.port)
+            except OSError:
+                pass
         return self.access.open_channel(AP_HOST, self.port)
 
     def _reopen_hotspot(self) -> Channel:
@@ -236,6 +249,7 @@ class ConnectionWizard(ConnectPresenter):
     def _reached(self) -> None:
         host = self.session.host
         self._target = self.manual = ""
+        self._last_host = host
         save_last_known(host, self.store)
         self.view.show_status("Connected to the board.", "ok")
         if host == AP_HOST:
@@ -264,9 +278,11 @@ class ConnectionWizard(ConnectPresenter):
     # ------------------------------------------------------------ way 2
     def scan(self, via_usb: bool | None = None) -> None:
         """Ask the board for its networks again; this also starts the shared way over."""
-        if not self.busy:
-            self.joined, self._password = None, ""
+        if self.busy:
+            return
+        self.joined, self._password = None, ""
         super().scan(False)
+        self.view.scan_state = "running"
 
     def board_join(self, ssid: str, password: str) -> None:
         """Ask the board to join ``ssid``; this computer does not move yet."""
@@ -371,7 +387,8 @@ class ConnectionWizard(ConnectPresenter):
         return {
             "status": view.status, "level": view.level, "busy": view.busy or bool(self._target),
             "state": session.state.value, "joining": view.joining, "host": session.host if session.connected else "",
-            "way": self.way, "scanned": view.scanned, "manual": self.manual, "previous": self.previous,
+            "way": self.way, "scanned": view.scanned, "scan": view.scan_state,
+            "manual": self.manual, "previous": self.previous,
             "can_switch": self.can_switch_computer_wifi(),
             "hotspot": {"ssid": AP_SSID, "password": AP_PASSWORD, "host": AP_HOST},
             "boards": [{"host": b.host, "device": b.device, "rtt": round(b.rtt_ms, 1)} for b in view.boards],
