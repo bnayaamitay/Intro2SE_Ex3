@@ -14,7 +14,7 @@ An end-to-end **destination-dispatch** elevator system that follows the **class 
   [docs/07](docs/07_results.md))
 
 **Result in short** (simulation, 20 floors, 4 cars): the mean journey is 21–35% shorter than with the best simple method (nearest car, greedy or
-round robin) in six traffic scenarios. Most of the gain needs a building that parks its idle cars, and the cars travel more.
+round robin) in six traffic scenarios, and 13–27% shorter if the building does not park its idle cars. Parking makes the cars travel more.
 [All results and limits](docs/07_results.md)
 
 ```mermaid

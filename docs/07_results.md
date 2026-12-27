@@ -2,7 +2,7 @@
 
 **In short:** our method (MCI with parking) has the shortest mean journey in all six traffic scenarios, 21–35% below the
 best simple method. Version 2 of the algorithm shortened the mean journey by 1–18% against version 1. The price is up to
-21% more car travel, and most of the gain needs a building that parks its idle cars.
+21% more car travel, and most of this improvement needs a building that parks its idle cars.
 
 ## Setup
 
