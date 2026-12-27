@@ -34,7 +34,9 @@ Minimise the total **journey time**, from the moment of the call until arrival a
 
 1. Each call is assigned to exactly one car, at the moment it is made (no re-assignment).
 2. Precedence: in a car's plan, `i` is picked up at `s_i` before being dropped at `d_i`.
-3. Capacity: at every moment the number of passengers in a car is at most `Q`.
+3. Capacity: at every moment the number of passengers in a car is at most `Q`, and their weight is at most the car's limit.
+   Weights are not known in advance, so the planner uses a slightly smaller, weight-safe number of people
+   ([details](04_allocation_algorithm.md#insertion-search)).
 4. Physics: motion follows a trapezoidal velocity profile (|v| ≤ v_max, |acc| = a). A moving car can
    only stop at a floor it can still brake for; otherwise it overshoots and comes back.
 5. Door/dwell timing: at a stop, doors open (`t_o`), passengers alight then board
@@ -63,7 +65,13 @@ C_e = Σ_{p ∈ e} [ w_w·W_p + w_r·R_p + λ·max(0, W_p − W_max)² ]  +  μ�
 * `w_w = w_r = 1` gives exactly the assignment's objective: the sum of journey times.
 * The fairness term (`λ`, `W_max`) discourages letting a few passengers wait very long (starvation).
 * The look-ahead term `μ·T_end` charges the time at which the car becomes free again. That free time
-  is spare capacity for **future** calls that the online algorithm cannot see yet.
+  is spare capacity for **future** calls that the online algorithm cannot see yet. `μ` grows with the load:
+  `μ = 0.1 + 0.2 · (calls per minute per car)`.
 
-The parameters (`λ = 0.05`, `W_max = 60 s`, `μ = 0.5`) were tuned by simulation. The data is in
-[`benchmark_results.md`](benchmark_results.md) and [`07_results.md`](07_results.md).
+Solving each step exactly does not make the whole result optimal, because the future calls are unknown.
+
+A second decision belongs to the building: **where idle cars wait** for the next call. It does not change the objective, but it has a
+large effect on the waiting time ([parking](04_allocation_algorithm.md#parking)).
+
+The parameters (`λ = 0.05`, `W_max = 60 s` and the two numbers in `μ`) were chosen by simulation. The method is described in
+[`04_allocation_algorithm.md`](04_allocation_algorithm.md), the results are in [`07_results.md`](07_results.md).

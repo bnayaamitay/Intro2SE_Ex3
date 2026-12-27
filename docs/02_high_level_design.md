@@ -18,8 +18,9 @@ The system runs in two modes that share **one algorithm specification**:
    messages over WiFi, one JSON object per line.
 
 The Python reference (`dispatch/planner.py`, `dispatch/allocator.py`, `simulator.py` in twin mode) and
-the portable C++ core (`firmware/esp32_dispatcher/src/planner.cpp`, `twin.cpp`) are mirrored line by
-line. The tests prove that they make identical decisions and apply identical corrections.
+the portable C++ core (`firmware/esp32_dispatcher/src/`: `planner.cpp`, `traffic.cpp`, `twin.cpp`, `sync.cpp`) are mirrored line by
+line. The tests check that they make identical decisions and apply identical corrections (on the PC, with the C++ core as a
+host build).
 
 ```mermaid
 flowchart LR
@@ -35,14 +36,17 @@ flowchart LR
     AL -->|Response| SIM
     AL --> TW[allocator.py<br/>TwinAllocator]
     TW --> TWIN[digital twin<br/>= Simulation twin=True]
-    TW --> PLAN[planner.py<br/>evaluate + best_insertion]
+    TW --> PLAN[planner.py<br/>best_insertion]
+    TW --> SYNC[sync.py<br/>reports correct the twin]
     AL --> REM[remote.py<br/>RemoteAllocator]
     SIM --> OUT[output.csv + metrics.json]
-    SIM --> GUI[gui/<br/>building view + kiosk]
+    SIM --> WEB[web/<br/>3D page in the browser]
+    SIM --> GUI[gui/<br/>classic window]
   end
   subgraph ESP["ESP32 firmware"]
     NET[WiFi TCP :5005<br/>+ USB serial] --> PH[protocol.cpp<br/>JSON lines]
-    PH --> T2[twin.cpp<br/>same digital twin]
+    PH --> T2[twin.cpp + sync.cpp<br/>same digital twin]
+    T2 --> PK[traffic.cpp<br/>same parking]
     T2 --> CORE[planner.cpp<br/>same MCI]
   end
   REM <-->|"WiFi TCP: contract JSON"| NET
@@ -61,11 +65,14 @@ flowchart LR
 | `elevator` + `kinematics` | Car state machine, exact trapezoidal motion, doors, boarding, weight limit | PC (and twin) |
 | `sensors` | Position/speed/load/door-obstruction/vibration telemetry | PC (simulated hardware) |
 | `dispatch.planner` | **The allocation method**: plan evaluation + best insertion | PC and ESP32 (C++) |
-| `dispatch.allocator` | `TwinAllocator`: digital twin, car choice per algorithm, reconciliation from reports | PC and ESP32 (C++) |
-| `dispatch.traffic` | Traffic-pattern detection and idle-car parking | building and twin |
+| `dispatch.allocator` | `TwinAllocator`: digital twin, car choice per algorithm | PC and ESP32 (C++) |
+| `dispatch.sync` | `TwinSync`: corrects the twin from the reports; late, lost and repeated reports, silent cars, buildings that do not park | PC and ESP32 (C++) |
+| `dispatch.traffic` | Recent demand, traffic pattern, and where idle cars should wait | building, and twin on PC and ESP32 (C++) |
 | `dispatch.remote` | Send the contract messages to the ESP32 over WiFi (or to the host build) | PC |
-| `gui` | Animated building, destination kiosk, KPIs, car status, SVG snapshot | PC |
-| `firmware` | WiFi/serial server, JSON parser, twin and planner | ESP32 |
+| `web` | The main interface: localhost server and 3D page with a decision board, calls, CSV loading and the board connection | PC (browser) |
+| `board` | The one shared link to the ESP32: discovery, WiFi setup, session | PC |
+| `gui` | The classic Tk window: animated building, destination kiosk, KPIs, car status, SVG snapshot | PC |
+| `firmware` | WiFi/serial server, JSON parser, twin, planner and parking | ESP32 |
 
 ## Key design decisions
 
@@ -73,9 +80,12 @@ flowchart LR
   `ElevatorState` reports, but MCI needs the full state (who is waiting, the stop order, door phases).
   The allocator therefore runs its own deterministic copy of the building, using the *mean* boarding
   time, and mirrors every decision it makes. Car motion is deterministic; only boarding times are
-  random. So the twin is re-timed when a report shows that a stop ended (departure or idle), and its
-  stop list is re-ordered to the reported `queue`. With no randomness the twin is exact, which is
-  tested: zero corrections.
+  random. So the twin is re-timed when a report shows that a stop ended (departure or idle), its
+  stop list is re-ordered to the reported `queue`, and an idle car is placed at the reported `floor`. With no randomness
+  the twin is exact, which is tested: zero corrections.
+* **Reports may fail.** Late and repeated reports are recognised, lost ones are made up for by the next report, and a car that falls
+  silent gets no calls for a while. The system still answers every call when no reports arrive at all.
+* **The answer comes first.** The board sends the `Response` and only then decides where the idle cars should wait.
 * **The building orders the stops.** Each car inserts a new passenger at the position of least
   marginal cost (the same planner). The twin replicates this. If another team's building orders stops
   differently, the reported `queue` corrects the twin (tested with a "selfish" building).
@@ -86,7 +96,8 @@ flowchart LR
   engine in scaled real time with `advance_to(t)`.
 * **Strategy pattern** (`Allocator`): the simulator does not know whether the decision is made by
   Python, by the host C++ build or by the real ESP32.
-* **Observer pattern** (`Simulation.listeners`): the GUI and loggers subscribe to request, board,
-  alight, left-behind, stop and park events.
-* **No dependencies** at runtime (stdlib + Tk). The firmware uses no heap and no Arduino APIs in its
+* **Observer pattern** (`Simulation.listeners`): the interfaces and loggers subscribe to request, board,
+  alight, left-behind, stop and park events. `Allocator.decision_sink` reports the value of every car for a decision, so the
+  3D page can show why a car was chosen, also when the ESP32 decided.
+* **No dependencies** at runtime (stdlib + Tk; the 3D page brings its own copy of three.js, so it needs no internet). The firmware uses no heap and no Arduino APIs in its
   core, so it compiles unchanged on the PC.
