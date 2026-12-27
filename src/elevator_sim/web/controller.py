@@ -470,7 +470,8 @@ class SimController:
         if ahead is None and e.phase == CarPhase.MOVING and e.profile is not None:
             ahead = e.profile.target
         return {"y": round(y, 3), "door": round(door, 3), "load": e.load, "cap": e.capacity,
-                "dir": 0 if ahead is None else (1 if ahead > y else -1), "queue": [s.floor for s in e.plan]}
+                "dir": 0 if ahead is None else (1 if ahead > y else -1), "queue": [s.floor for s in e.plan],
+                "park": e.park_target}
 
     def _link(self) -> dict:
         """Level and text of the status pill: how the board is reached, its address and the round trip."""

@@ -1,9 +1,11 @@
 // The 3D building. It only draws what the snapshots say; no simulation logic lives here.
 // Each shaft bay is [landing | cabin]: people wait beside the doors, so no floor line ever crosses a cabin.
 import * as THREE from "./vendor/three.module.min.js";
+import { fmtFloors, passedFloors } from "./viewmodel.js";
 
 const FH = 1, DEPTH = 3.6, FRONT = DEPTH / 2, MAX_PEOPLE = 700, QUEUE_CAP = 8, CABIN_CAP = 8;
 const CABIN_D = 1.9, CABIN_Z = 0.45, DOOR_Z = CABIN_Z + CABIN_D / 2, SHAFT_Z = -0.75;
+const LOBBY_Z = 0.5, QUEUE_Z = DOOR_Z + 0.12, WAITING = 0.6, RIDING = 0.66;    // people heights, in cabin heights
 const PERSON_W = 0.42, FOV = 34, DEG = Math.PI / 180;
 const HOME_VIEW = { yaw: -21 * DEG, pitch: 5 * DEG, zoom: 1 };
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -60,13 +62,25 @@ function mergeGeometries(parts) {
   return merged;
 }
 
-// A label drawn for a fixed size in screen pixels, however far the camera is.
-function labelTexture(text, { color, bg = null, weight = 600, dot = null, extra = "", fill = null }) {
-  const scale = 3, h = 20, font = `${weight} 12px -apple-system, sans-serif`;
+// The same shape, blown up a little along its normals.
+function inflated(geometry, by) {
+  const copy = geometry.clone(), at = copy.getAttribute("position"), normal = copy.getAttribute("normal");
+  for (let i = 0; i < at.count; i++) {
+    at.setXYZ(i, at.getX(i) + normal.getX(i) * by, at.getY(i) + normal.getY(i) * by, at.getZ(i) + normal.getZ(i) * by);
+  }
+  return copy;
+}
+
+// A label drawn for a fixed size in screen pixels, however far the camera is. ``under`` is a smaller second line.
+function labelTexture(text, { color, bg = null, weight = 600, dot = null, extra = "", fill = null, under = "" }) {
+  const scale = 3, line = 20, h = under ? 34 : line, font = `${weight} 12px -apple-system, sans-serif`;
+  const small = "500 11px -apple-system, sans-serif";
   const probe = document.createElement("canvas").getContext("2d");
   probe.font = font;
   const nameW = probe.measureText(text).width, extraW = extra ? probe.measureText(extra).width + 7 : 0;
-  const w = Math.ceil(nameW + extraW + (dot ? 11 : 0) + 14);
+  probe.font = small;
+  const underW = under ? probe.measureText(under).width : 0, firstW = nameW + extraW + (dot ? 11 : 0);
+  const w = Math.ceil(Math.max(firstW, underW) + 14);
   const texture = canvasTexture(w * scale, h * scale, (ctx) => {
     ctx.scale(scale, scale);
     ctx.font = font;
@@ -79,17 +93,23 @@ function labelTexture(text, { color, bg = null, weight = 600, dot = null, extra 
       ctx.strokeStyle = "rgba(255,255,255,.16)";
       ctx.stroke();
     }
-    let x = 7;
+    let x = under ? (w - firstW) / 2 : 7;
     if (dot) {
       ctx.fillStyle = dot;
       ctx.beginPath();
-      ctx.arc(x + 3, h / 2, 3.5, 0, 2 * Math.PI);
+      ctx.arc(x + 3, line / 2, 3.5, 0, 2 * Math.PI);
       ctx.fill();
       x += 11;
     }
     ctx.fillStyle = color;
-    ctx.fillText(text, x, h / 2 + 0.5);
-    if (extra) ctx.fillText(extra, x + nameW + 7, h / 2 + 0.5);
+    ctx.fillText(text, x, line / 2 + 0.5);
+    if (extra) ctx.fillText(extra, x + nameW + 7, line / 2 + 0.5);
+    if (under) {
+      ctx.font = small;
+      ctx.globalAlpha = 0.86;
+      ctx.fillText(under, (w - underW) / 2, line + 5);
+      ctx.globalAlpha = 1;
+    }
     if (fill !== null) {
       ctx.fillStyle = dot;
       ctx.fillRect(7, h - 3, Math.max(2, (w - 14) * fill), 2);
@@ -122,6 +142,7 @@ export class BuildingScene {
     this.pulse = null;
     this.view = { ...HOME_VIEW };
     this.insets = { left: 0, right: 0, top: 0, bottom: 0 };
+    this.badgeH = this.floorsPerScale = 0;      // label sizes in floors, known once the camera is placed
     this.clockTime = performance.now();
     this._layout();
     this._environment();
@@ -157,6 +178,8 @@ export class BuildingScene {
     this.shaftX = (i) => this.bayX(i) + this.pitch - this.cabinW / 2 - 0.1;
     this.y = (floor) => (floor - this.base) * FH;
     this.roofY = this.height + Math.max(0.35, this.cabinH - FH + 0.3);
+    this.spans = this.hello.cars.map(({ floors }) => ({ lo: this.y(Math.min(...floors)), hi: this.y(Math.max(...floors)) }));
+    this.tops = this.spans.map(({ hi }) => this.roofY - (this.height - FH - hi));      // the roof over each shaft
   }
 
   _environment() {
@@ -239,16 +262,31 @@ export class BuildingScene {
     const width = this.right - this.left;
     const stone = new THREE.MeshStandardMaterial({ color: "#59678f", roughness: 0.42, metalness: 0.45 });
     const plinth = new THREE.MeshStandardMaterial({ color: "#1b2238", roughness: 0.22, metalness: 0.7 });
-    box(width + 0.6, 0.34, DEPTH + 0.5, stone, 0, this.roofY + 0.17, 0, g).castShadow = true;
     box(width + 0.2, 0.3, DEPTH + 0.1, stone, 0, -0.15, 0, g).receiveShadow = true;
     box(width + 1.8, 0.4, DEPTH + 1.8, plinth, 0, -0.5, 0, g).receiveShadow = true;
-    plane(width + 0.6, 0.05, painted({ color: "#ffcf9a" }), 0, this.roofY + 0.04, FRONT + 0.26, g);
+    this._roofs(g, stone);
     this._wing(g);
     this._landings(g);
     this._floorLabels(g);
     this.floorGlow = this._marker("#2f95ff");
     this.callGlow = this._marker("#ffffff");
     this.destGlow = this._marker("#ffffff");
+  }
+
+  // One roof over the wing and the full-height shafts; a shaft that ends lower gets its own roof down there.
+  _roofs(g, stone) {
+    const light = painted({ color: "#ffcf9a" });
+    const roofs = [{ from: this.left - 0.3, to: this.left + this.wingW, top: this.roofY }];
+    this.tops.forEach((top, i) => {
+      const last = roofs[roofs.length - 1], to = this.bayX(i) + this.pitch;
+      if (Math.abs(last.top - top) < 0.01) last.to = to;
+      else roofs.push({ from: this.bayX(i), to, top });
+    });
+    roofs.forEach((roof, k) => {
+      const to = roof.to + (k === roofs.length - 1 ? 0.3 : 0), w = to - roof.from, x = (to + roof.from) / 2;
+      box(w, 0.34, DEPTH + 0.5, stone, x, roof.top + 0.17, 0, g).castShadow = true;
+      plane(w, 0.05, light, x, roof.top + 0.04, FRONT + 0.26, g);
+    });
   }
 
   // The solid office wing with a painted curtain wall.
@@ -297,32 +335,41 @@ export class BuildingScene {
     });
   }
 
-  // A short, quiet ledge beside every shaft on the floors that car serves, hung on one slim post.
+  // A ledge and a small lift lobby beside every shaft on the floors that car serves, hung on one slim post.
+  // A lobby is dim until somebody waits in it, then it is lit like a cabin.
   _landings(g) {
     const slab = new THREE.MeshStandardMaterial({ color: "#66739d", roughness: 0.45, metalness: 0.45 });
-    const wall = painted({ color: "#1b2547", transparent: true, opacity: 0.82 });
-    const lamp = painted({ color: "#ffd29a", transparent: true, opacity: 0.34 });
     const post = new THREE.MeshStandardMaterial({ color: "#7c89ab", roughness: 0.3, metalness: 0.9 });
-    const lip = painted({ color: "#ffd7a8", transparent: true, opacity: 0.2 });
-    const depth = 0.95, z = DOOR_Z - depth / 2;
+    const lip = painted({ color: "#ffd7a8", transparent: true, opacity: 0.28 });
+    const depth = DOOR_Z - LOBBY_Z + 0.05, z = DOOR_Z - depth / 2, places = [];
+    this.lobbies = new Map();
     this.hello.cars.forEach((spec, i) => {
-      const at = spec.floors.map((f) => this.y(f));
-      const x = this.landX(i);
+      const at = spec.floors.map((f) => this.y(f)), x = this.landX(i), top = this.tops[i];
       instanced(new THREE.BoxGeometry(this.landW, 0.05, depth), slab, at.map((y) => [x, y - 0.025, z]), g)
         .receiveShadow = true;
-      instanced(new THREE.BoxGeometry(this.landW, 0.014, 0.014), lip, at.map((y) => [x, y - 0.007, DOOR_Z + 0.005]), g);
-      box(0.07, this.roofY, 0.07, post, x - this.landW / 2, this.roofY / 2, DOOR_Z - depth, g);
-      // a lift lobby behind the ledge: one wall, one small warm lamp per floor
-      const lo = Math.min(...at), hi = Math.max(...at) + FH;
-      plane(this.landW, hi - lo, wall, x, (lo + hi) / 2, SHAFT_Z, g);
-      instanced(new THREE.PlaneGeometry(this.landW * 0.22, 0.07), lamp, at.map((y) => [x, y + 0.82, SHAFT_Z + 0.02]), g);
+      instanced(new THREE.BoxGeometry(this.landW, 0.022, 0.014), lip, at.map((y) => [x, y - 0.011, DOOR_Z + 0.005]), g);
+      box(0.07, top, 0.07, post, x - this.landW / 2, top / 2, LOBBY_Z, g);
+      spec.floors.forEach((floor, k) => {
+        this.lobbies.set(`${floor}:${i}`, { index: places.length, light: 0, lit: false });
+        places.push([x, at[k] + FH * 0.47, LOBBY_Z]);
+      });
     });
+    const wall = canvasTexture(128, 64, (ctx, w, h) => {
+      ctx.fillStyle = gradient(ctx, 0, 0, 0, h, "#fff3dc", "#edc59a", "#bd9172");
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(w * 0.34, 3, w * 0.32, 3);
+    });
+    this.lobbyWalls = instanced(new THREE.PlaneGeometry(this.landW, FH * 0.92), painted({ map: wall }), places, g);
+    this.lobbyDim = new THREE.Color("#28366b");
+    this.lobbyLit = new THREE.Color("#ffffff");
+    places.forEach((_, k) => this.lobbyWalls.setColorAt(k, this.lobbyDim));
   }
 
   _floorLabels(g) {
     this.floors.forEach((floor) => {
       const lobby = floor === this.hello.lobby;
-      const label = this._label(lobby ? "L" : String(floor), { color: lobby ? "#ffd9a8" : "#c4cde4" }, [1, 0.5]);
+      const label = this._label(String(floor), { color: lobby ? "#ffd9a8" : "#c4cde4" }, [1, 0.5]);
       label.position.set(this.left - 0.25, this.y(floor) + 0.45, FRONT - 0.3);
       g.add(label);
       this.floorLabels.push({ floor, label });
@@ -353,24 +400,33 @@ export class BuildingScene {
     sprite.scale.set(width * perPixel, height * perPixel, 1);
   }
 
-  // One highlight per floor: on the wing and on every landing, never across a shaft.
+  // One highlight per floor: on the wing and on the landings of the cars that stop there, never across a shaft.
   _marker(color) {
     const material = painted({ color, transparent: true, opacity: 0.3, depthWrite: false, blending: THREE.AdditiveBlending });
     const group = new THREE.Group();
     group.userData.material = material;
     plane(this.wingW, FH * 0.84, material, this.left + this.wingW / 2, FH / 2, FRONT - 0.27, group);
-    this.hello.cars.forEach((_, i) => plane(this.landW, FH * 0.84, material, this.landX(i), FH / 2, 0.25, group));
+    group.userData.landings = this.hello.cars.map((_, i) =>
+      plane(this.landW, FH * 0.92, material, this.landX(i), FH * 0.47, LOBBY_Z + 0.02, group));
     group.visible = false;
     this.scene.add(group);
     return group;
   }
 
+  _placeMarker(marker, floor) {
+    marker.position.y = this.y(floor);
+    marker.userData.landings.forEach((mesh, i) => { mesh.visible = this.hello.cars[i].floors.includes(floor); });
+  }
+
   _shafts() {
     const steel = new THREE.MeshStandardMaterial({ color: "#9aa6c2", roughness: 0.3, metalness: 0.9 });
-    const blockedMat = painted({ color: "#070a14", transparent: true, opacity: 0.38, depthWrite: false });
+    this.footing = this._masonry();
+    const housing = new THREE.MeshStandardMaterial({ color: "#8b98c4", roughness: 0.55, metalness: 0.25 });
+    this.signs = [];
+    this.passLabels = [];
     this.hello.cars.forEach((spec, i) => {
       const x = this.shaftX(i), w = this.cabinW + 0.16;
-      const lo = this.y(Math.min(...spec.floors)), hi = this.y(Math.max(...spec.floors)) + this.cabinH;
+      const lo = this.spans[i].lo, hi = this.spans[i].hi + this.cabinH;
       const tint = this.colorNames[i];
       const back = canvasTexture(128, 16, (ctx) => {
         ctx.fillStyle = "#101731";
@@ -383,12 +439,81 @@ export class BuildingScene {
         box(0.07, hi - lo, 0.07, steel, x + side * (w / 2), (lo + hi) / 2, SHAFT_Z + 0.06, this.scene);
         box(0.035, hi - lo, 0.035, steel, x + side * this.cabinW * 0.2, (lo + hi) / 2, SHAFT_Z + 0.04, this.scene);
       }
-      const blocked = this.floors.filter((f) => !spec.floors.includes(f) && this.y(f) > lo && this.y(f) < hi - this.cabinH);
-      if (blocked.length) {
-        instanced(new THREE.PlaneGeometry(w - 0.1, FH), blockedMat,
-          blocked.map((f) => [x, this.y(f) + FH / 2, SHAFT_Z + 0.1]), this.scene);
+      if (lo > 0) this._ground(i, x, w, lo);
+      for (const run of passedFloors(spec.floors, this.floors)) this._passedZone(i, run, x, w - 0.1, tint);
+      this._machine(spec, i, x, housing);
+    });
+  }
+
+  _masonry() {
+    return canvasTexture(256, 128, (ctx, w, h) => {
+      ctx.fillStyle = "#39456e";
+      ctx.fillRect(0, 0, w, h);
+      for (let row = 0; row < 4; row++) {
+        for (let k = -1; k < 4; k++) {
+          ctx.fillStyle = (row * 3 + k * 5) % 4 ? "#4a5785" : "#525f90";
+          ctx.fillRect(k * 64 + (row % 2) * 32 + 2, row * 32 + 2, 60, 28);
+        }
       }
     });
+  }
+
+  // Below the lowest stop there is no shaft: solid masonry up to the first floor served.
+  _ground(car, x, w, h) {
+    const map = this.footing.clone();
+    map.wrapS = map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(w / (3.2 * this.unit), h / (1.6 * this.unit));
+    box(w, h, 0.4, painted({ map }), x, h / 2, SHAFT_Z, this.scene);
+    const label = this._label("Not served", { color: "#fff", bg: "rgba(9,13,26,.9)" });
+    label.position.set(x, h / 2, SHAFT_Z + 0.3);
+    label.renderOrder = 2;
+    this.scene.add(label);
+    this.passLabels.push({ car, label, lo: 0, w, h, upper: false, shown: 1 });
+  }
+
+  // Floors the car travels past: no lobby beside them, and a hatched stretch of shaft that says so.
+  _passedZone(car, [first, last], x, w, tint) {
+    const lo = this.y(first), h = this.y(last) + FH - lo, tile = 0.9 * this.unit;
+    const hatch = canvasTexture(64, 64, (ctx) => {
+      ctx.fillStyle = "#070b18";
+      ctx.fillRect(0, 0, 64, 64);
+      ctx.strokeStyle = `${tint}59`;
+      ctx.lineWidth = 9;
+      for (const d of [-64, 0, 64]) {
+        ctx.beginPath();
+        ctx.moveTo(d - 8, 72);
+        ctx.lineTo(d + 72, -8);
+        ctx.stroke();
+      }
+    });
+    hatch.wrapS = hatch.wrapT = THREE.RepeatWrapping;
+    hatch.repeat.set(w / tile, h / tile);
+    plane(w, h, painted({ map: hatch }), x, lo + h / 2, SHAFT_Z + 0.1, this.scene);
+    const edge = painted({ color: tint });
+    for (const y of [lo, lo + h]) box(w, 0.05, 0.03, edge, x, y, SHAFT_Z + 0.12, this.scene);
+    const name = first === last ? `Floor ${first}` : `Floors ${fmtFloors([first, last], [first, last])}`;
+    const label = this._label("No stop", { color: "#fff", bg: "rgba(9,13,26,.9)", under: name });
+    label.position.set(x, lo + h / 2, SHAFT_Z + 0.2);
+    label.renderOrder = 2;
+    this.scene.add(label);
+    this.passLabels.push({ car, label, lo, w, h, upper: false, shown: 1 });
+  }
+
+  // The hoist on top of the shaft, and a sign with the floors this car serves.
+  _machine(spec, i, x, housing) {
+    const top = this.tops[i] + 0.34, w = this.cabinW * 0.46, h = 0.42 * this.unit;
+    box(w, h, 1.1, housing, x, top + h / 2, CABIN_Z, this.scene).castShadow = true;
+    plane(w * 0.7, h * 0.22, painted({ color: this.colorNames[i] }), x, top + h * 0.55, CABIN_Z + 0.56, this.scene);
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.12, 20), housing);
+    wheel.rotation.x = Math.PI / 2;
+    wheel.position.set(x, this.tops[i] - 0.2, CABIN_Z);
+    this.scene.add(wheel);
+    const floors = fmtFloors(spec.floors, this.floors), style = { color: "#fff", weight: 700, dot: this.colorNames[i] };
+    const sign = this._label(spec.id, { ...style, under: `Floors ${floors}` }, [0.5, -0.06]);
+    sign.userData.maps = [sign.material.map, labelTexture(spec.id, { ...style, under: floors })];
+    sign.position.set(x, top + h, CABIN_Z);
+    this.scene.add(sign);
+    this.signs.push(sign);
   }
 
   _cabinMaterials() {
@@ -425,6 +550,14 @@ export class BuildingScene {
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, 128, 128);
     });
+    const spotMap = canvasTexture(256, Math.round((256 * this.cabinH) / this.cabinW), (ctx, w, h) => {
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 5;
+      ctx.setLineDash([18, 13]);
+      ctx.beginPath();
+      ctx.roundRect(5, 5, w - 10, h - 10, 12);
+      ctx.stroke();
+    });
     this.hello.cars.forEach((spec, i) => {
       const color = this.colors[i], x = this.shaftX(i), w = this.cabinW;
       const group = new THREE.Group();
@@ -442,7 +575,10 @@ export class BuildingScene {
       const rope = new THREE.Mesh(new THREE.BoxGeometry(0.035, 1, 0.035), cable);
       rope.position.set(x, 0, CABIN_Z);
       this.scene.add(rope);
-      this.cars.push({ group, doors, rope, glow, badge, badgeText: null, w });
+      // where a free car is about to wait: a dashed outline that fades in and out
+      const spot = painted({ map: spotMap, color, transparent: true, opacity: 0, depthWrite: false });
+      const outline = plane(w, this.cabinH, spot, x, 0, SHAFT_Z + 0.16, this.scene);
+      this.cars.push({ group, doors, rope, glow, badge, badgeText: null, w, outline });
     });
   }
 
@@ -482,8 +618,9 @@ export class BuildingScene {
     head.translate(0, 0.9, 0);
     const leg = new THREE.CapsuleGeometry(0.052, 0.3, 3, 8);
     leg.translate(0, -0.2, 0);
-    const material = new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.1, emissive: "#262626" });
-    this.bodies = new THREE.InstancedMesh(mergeGeometries([torso, head]), material, MAX_PEOPLE);
+    const material = new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0, toneMapped: false });
+    const body = mergeGeometries([torso, head]);
+    this.bodies = new THREE.InstancedMesh(body, material, MAX_PEOPLE);
     this.legs = new THREE.InstancedMesh(leg, material, MAX_PEOPLE * 2);
     for (const mesh of [this.bodies, this.legs]) {
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -493,9 +630,18 @@ export class BuildingScene {
       mesh.frustumCulled = false;
       this.scene.add(mesh);
     }
+    // a thin dark rim keeps people readable on a lit wall and on a dark one
+    const rim = new THREE.MeshBasicMaterial({ color: "#0b1022", side: THREE.BackSide });
+    this.rims = [[this.bodies, body], [this.legs, leg]].map(([people, geometry]) => {
+      const mesh = new THREE.InstancedMesh(inflated(geometry, 0.032), rim, people.instanceMatrix.count);
+      mesh.instanceMatrix = people.instanceMatrix;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      return { mesh, people };
+    });
     const white = new THREE.Color("#ffffff"), navy = new THREE.Color("#141a30");
-    this.bodyColors = this.colors.map((c) => c.clone().lerp(white, 0.12));
-    this.legColors = this.colors.map((c) => c.clone().lerp(navy, 0.45));
+    this.bodyColors = this.colors.map((c) => c.clone().lerp(white, 0.1).multiplyScalar(1.7));     // as bright as the car's accent
+    this.legColors = this.colors.map((c) => c.clone().lerp(navy, 0.3).multiplyScalar(1.3));
     this.overflow = new Map();
   }
 
@@ -508,12 +654,13 @@ export class BuildingScene {
   setPeople(people, carStates) {
     const groups = new Map(), seen = new Set(), inside = this.cars.map(() => 0), extra = new Map();
     const ride = this._slots(this.cabinW - 0.3, CABIN_CAP), queue = this._slots(this.landW, QUEUE_CAP);
+    for (const lobby of this.lobbies.values()) lobby.lit = false;
     const offset = (k, slots) => ((k % slots.columns) - (slots.columns - 1) / 2) * slots.step;
     for (const p of people) {
       seen.add(p.id);
       let record = this.people.get(p.id);
       if (!record) {
-        record = { x: this.landX(p.car) - this.landW / 2, z: 1.1, floor: p.floor, scale: 0, phase: this.people.size };
+        record = { x: this.landX(p.car) - this.landW / 2, z: QUEUE_Z, floor: p.floor, scale: 0.85, phase: this.people.size };
         this.people.set(p.id, record);
       }
       Object.assign(record, { car: p.car, state: p.state, leaving: false, hidden: false });
@@ -528,17 +675,22 @@ export class BuildingScene {
         groups.set(key, k + 1);
         record.floor = p.floor;
         record.hidden = k >= queue.cap;
-        record.tx = this.landX(p.car) - offset(k, queue);       // the first in line stands by the doors
-        record.tz = 1.2 - Math.floor(k / queue.columns) * 0.5;
+        const row = Math.floor(k / queue.columns);
+        record.tx = this.landX(p.car) - offset(k, queue) - (row + 0.7) * queue.step * 0.5;    // the first stands by the doors
+        record.tz = QUEUE_Z - row * 0.12;
+        const lobby = this.lobbies.get(key);
+        if (lobby) lobby.lit = true;
         if (record.hidden) extra.set(key, { floor: p.floor, car: p.car, n: k + 1 - queue.cap });
       }
     }
     for (const [id, record] of this.people) {
       if (!seen.has(id) && !record.leaving) {
         const floor = record.state === "riding" ? Math.round(carStates[record.car].y) : record.floor;
-        Object.assign(record, { leaving: true, hidden: false, floor, state: "left", tz: 1.15,
+        Object.assign(record, { leaving: true, hidden: false, floor, state: "left", tz: QUEUE_Z,
           tx: this.landX(record.car) - this.landW / 2 });
       }
+      const lobby = record.leaving && this.lobbies.get(`${record.floor}:${record.car}`);
+      if (lobby) lobby.lit = true;
     }
     this._overflowLabels(extra);
   }
@@ -564,6 +716,7 @@ export class BuildingScene {
 
   clearPeople() {
     this.people.clear();
+    for (const lobby of this.lobbies.values()) lobby.lit = false;
     this._overflowLabels(new Map());
     this.pulse = null;
   }
@@ -574,13 +727,13 @@ export class BuildingScene {
     this.pulse = { car, start: performance.now() };
     for (const [marker, floor] of [[this.callGlow, d.src], [this.destGlow, d.dst]]) {
       marker.userData.material.color.copy(this.colors[car]);
-      marker.position.y = this.y(floor);
+      this._placeMarker(marker, floor);
     }
   }
 
   selectFloor(floor) {
     this.floorGlow.visible = floor !== null;
-    if (floor !== null) this.floorGlow.position.y = this.y(floor);
+    if (floor !== null) this._placeMarker(this.floorGlow, floor);
   }
 
   setHour(hour) {
@@ -595,28 +748,63 @@ export class BuildingScene {
     const now = performance.now();
     const dt = Math.min(0.1, (now - this.clockTime) / 1000);
     this.clockTime = now;
-    carStates.forEach((state, i) => this._drawCar(i, state));
+    const step = this.calm.matches ? 1 : 1 - Math.exp(-dt * 7);
+    carStates.forEach((state, i) => this._drawCar(i, state, step));
+    this._drawLobbies(step);
+    this._drawPassLabels(carStates, step);
     this._drawPeople(carStates, dt, now / 1000);
     this._drawPulse(now);
     this.renderer.render(this.scene, this.camera);
   }
 
-  _drawCar(i, state) {
+  _drawCar(i, state, step) {
     const car = this.cars[i], y = this.y(state.y);
     car.group.position.y = y;
-    car.rope.scale.y = Math.max(0.01, this.roofY - y - this.cabinH);
+    car.rope.scale.y = Math.max(0.01, this.tops[i] - y - this.cabinH);
     car.rope.position.y = y + this.cabinH + car.rope.scale.y / 2;
     car.doors.forEach((door, k) => {
       const side = k ? 1 : -1;
       door.scale.x = 1 - 0.86 * state.door;
       door.position.x = side * (car.w / 2 - (car.w / 4) * door.scale.x);
     });
+    const parking = state.park !== null && state.park !== undefined;
+    if (parking) car.outline.position.y = this.y(state.park) + this.cabinH / 2;
+    const spot = car.outline.material;
+    spot.opacity += ((parking ? 0.75 : 0) - spot.opacity) * step;
+    car.outline.visible = spot.opacity > 0.02;
     const text = state.load ? `${state.load}/${state.cap}` : "";
     if (text !== car.badgeText) {
       car.badgeText = text;
       this._setTexture(car.badge, labelTexture(this.hello.cars[i].id, {
         color: "#fff", bg: "rgba(9,13,26,.86)", weight: 700, dot: this.colorNames[i], extra: text,
         fill: state.load ? Math.min(1, state.load / state.cap) : null }));
+    }
+  }
+
+  // A shaft label sits in the middle of the longer free stretch above or below the cabin, so the cabin never
+  // touches it. It is faded out when the two stretches are equal, which is where it changes sides.
+  _drawPassLabels(carStates, step) {
+    for (const spot of this.passLabels) {
+      const { label, lo, h } = spot, y = this.y(carStates[spot.car].y);
+      const foot = clamp(y - 0.3, lo, lo + h), head = clamp(y + this.cabinH + this.badgeH, lo, lo + h);
+      const below = foot - lo, above = lo + h - head, room = Math.max(below, above) - label.scale.y * this.floorsPerScale;
+      const upper = above > below;
+      if (upper !== spot.upper || room < 0) spot.shown = 0;
+      else spot.shown += (1 - spot.shown) * step;
+      spot.upper = upper;
+      label.position.y = upper ? head + above / 2 : lo + below / 2;
+      label.material.opacity = Math.min(spot.shown, Math.abs(above - below) / 1.5);
+    }
+  }
+
+  _drawLobbies(step) {
+    const color = new THREE.Color();
+    for (const lobby of this.lobbies.values()) {
+      const goal = lobby.lit ? 1 : 0;
+      if (lobby.light === goal) continue;
+      lobby.light = Math.abs(goal - lobby.light) < 0.01 ? goal : lobby.light + (goal - lobby.light) * step;
+      this.lobbyWalls.setColorAt(lobby.index, color.lerpColors(this.lobbyDim, this.lobbyLit, lobby.light));
+      this.lobbyWalls.instanceColor.needsUpdate = true;
     }
   }
 
@@ -630,7 +818,7 @@ export class BuildingScene {
     const pace = Math.max(2.4 * this.unit, Math.abs(dx) * 4.5) * dt;
     p.x += Math.sign(dx) * Math.min(Math.abs(dx), pace);
     p.z += (p.tz - p.z) * step;
-    p.scale += ((p.leaving ? 0 : 1) - p.scale) * (p.leaving ? step * 0.4 : step);
+    p.scale += ((p.leaving && Math.abs(dx) < 0.2 ? 0 : 1) - p.scale) * step;      // people are never drawn tiny
     return Math.abs(dx) > 0.03;
   }
 
@@ -641,17 +829,21 @@ export class BuildingScene {
     let n = 0;
     for (const [id, p] of this.people) {
       const walking = this._walk(p, dt, step);
-      if (p.leaving && p.scale < 0.08) {
+      if (p.leaving && p.scale < 0.8) {
         this.people.delete(id);
         continue;
       }
       if (p.hidden || n >= MAX_PEOPLE) continue;
       if (walking) p.phase += dt * 12;
       const riding = p.state === "riding";
-      const size = p.scale * (riding ? this.cabinH * 0.66 : this.unit * 0.98);
+      const size = p.scale * this.cabinH * (riding ? RIDING : WAITING);
       const swing = walking ? Math.sin(p.phase) * 0.6 : 0;
       const idle = p.state === "waiting" && !this.calm.matches ? Math.sin(time * 1.7 + p.phase) * 0.012 : 0;
-      const floorY = riding ? this.y(carStates[p.car].y) + 0.1 : this.y(p.floor);
+      const ground = riding ? this.y(carStates[p.car].y) + 0.1 : this.y(p.floor);
+      if (p.riding !== undefined && p.riding !== riding) p.drop = p.ground + p.drop - ground;  // step over, no cut
+      p.drop = this.calm.matches ? 0 : (p.drop || 0) * Math.exp(-dt * 9);
+      Object.assign(p, { riding, ground });
+      const floorY = ground + p.drop;
       const bob = walking ? Math.abs(Math.cos(p.phase)) * 0.045 : idle;
       this.bodies.setMatrixAt(n, m.compose(pos.set(p.x, floorY + bob * size, p.z), upright, s.setScalar(size)));
       this.bodies.setColorAt(n, this.bodyColors[p.car]);
@@ -666,6 +858,7 @@ export class BuildingScene {
     }
     this.bodies.count = n;
     this.legs.count = n * 2;
+    for (const { mesh, people } of this.rims) mesh.count = people.count;
     for (const mesh of [this.bodies, this.legs]) {
       mesh.instanceMatrix.needsUpdate = true;
       mesh.instanceColor.needsUpdate = true;
@@ -705,9 +898,10 @@ export class BuildingScene {
     const cam = this.camera;
     cam.aspect = width / height;
     cam.clearViewOffset();
-    const corners = [];
-    for (const x of [this.left - 1.3, this.right + 0.4])
-      for (const y of [-0.7, this.roofY + 0.6]) for (const z of [-FRONT, FRONT]) corners.push(new THREE.Vector3(x, y, z));
+    const corners = [], outline = [[this.left - 1.3, this.roofY], [this.left + this.wingW, this.roofY],
+      ...this.tops.map((y, i) => [this.bayX(i) + this.pitch + 0.4, y])];
+    for (const [x, roof] of outline)
+      for (const y of [-0.7, roof + 0.6]) for (const z of [-FRONT, FRONT]) corners.push(new THREE.Vector3(x, y, z));
     let distance = this.height * 3, bounds;
     const measure = () => {
       cam.position.copy(target).addScaledVector(dir, distance);
@@ -728,6 +922,29 @@ export class BuildingScene {
     cam.setViewOffset(width, height, dx, dy, width, height);
     cam.updateProjectionMatrix();
     this._thinLabels((bounds.y1 - bounds.y0) / (this.roofY + 1.3));
+    this._fitSigns();
+  }
+
+  // Signs drop the word "Floors", then disappear, when there is no room; the elevator list has the same facts.
+  _fitSigns() {
+    const { width, height } = this.size, at = new THREE.Vector3();
+    const size = (sprite) => sprite.material.map.userData;
+    const xs = this.signs.map((sign) => at.copy(sign.position).project(this.camera).x * width / 2);
+    const fits = (k) => this.signs.every((sign, i) => i === 0 || xs[i] - xs[i - 1]
+      > (sign.userData.maps[k].userData.width + this.signs[i - 1].userData.maps[k].userData.width) / 2);
+    const choice = [0, 1].find(fits);
+    this.signs.forEach((sign) => {
+      sign.visible = choice !== undefined;
+      sign.material.map = sign.userData.maps[choice ?? 1];
+      this._sizeLabel(sign);
+    });
+    const distance = this.camera.position.distanceTo(at.set(0, this.roofY / 2, 0));
+    const perUnit = height / (2 * Math.tan((FOV * DEG) / 2) * distance);
+    this.badgeH = 26 / perUnit;
+    this.floorsPerScale = distance;          // a label's scale is its size at distance 1
+    for (const { label, w, h } of this.passLabels) {
+      label.visible = 1.4 * w * perUnit * Math.cos(this.view.yaw) > size(label).width && h * perUnit > size(label).height;
+    }
   }
 
   // Show every floor number only while they do not collide.

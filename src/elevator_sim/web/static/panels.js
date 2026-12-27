@@ -1,6 +1,6 @@
 // The flat panels: decision board, elevator list, results, request file card, call pad and lists.
 // File names and messages are inserted with textContent only.
-import { MODES, carColor, describeDecision, fmtSeconds, fmtSpan, sourceLabel } from "./viewmodel.js";
+import { MODES, carColor, carPlan, describeDecision, fmtFloors, fmtSeconds, fmtSpan, sourceLabel } from "./viewmodel.js";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -26,8 +26,9 @@ export function emptyBoard() {
   text("d-sentence", "Press play, load a request file, or pick a floor to make a call.");
 }
 
-export function showDecision(d, carIds, skipped) {
-  const { cards, sentence, scale, unit } = describeDecision(d);
+export function showDecision(d, specs, skipped) {
+  const { cards, sentence, scale, unit } = describeDecision(d, specs);
+  const carIds = specs.map((s) => s.id);
   $("board").classList.remove("idle");
   text("d-scale", scale ? `Bar = gap to winner · full width = +${scale} ${unit}` : "");
   text("d-request", d.request);
@@ -45,27 +46,29 @@ export function showDecision(d, carIds, skipped) {
   $("d-sentence").replaceChildren(...sentence.map((part) => (Array.isArray(part) ? el("strong", "", part[0]) : part)));
 }
 
-// The bars fill one car after another, then the winner lights up: the order in which cars are checked.
+// The bars fill one car after another; the winner is marked from the start, together with the sentence.
 function carCard(card, color, index, count) {
   const value = el("span", "cost", card.value);
   if (card.unit) value.append(el("em", "", card.unit));
   const fill = el("span", "bar-fill");
   fill.style.transitionDelay = `${index * Math.min(90, 500 / count)}ms`;
-  const node = el("div", `car-card${card.eligible ? "" : " off"}`,
-    el("div", "car-head", el("b", "", card.id), el("span", "tag", "WINNER"), value),
+  const node = el("div", `car-card${card.winner ? " winner" : ""}${card.eligible || card.winner ? "" : " off"}`,
+    el("div", "car-head", el("b", "", card.id), ...(card.winner ? [el("span", "tag", "WINNER")] : []), value),
     el("div", "gap", el("span", "bar-track", fill), el("span", "gap-value", card.gapText)),
-    el("div", "detail", card.detail || "cannot serve this trip"));
+    el("div", "detail", card.detail), el("div", "brief", card.brief));
+  node.title = `${card.id}: ${card.detail}`;
   node.style.setProperty("--car", color);
   requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.transform = `scaleX(${card.fraction})`; }));
-  if (card.winner) setTimeout(() => node.classList.add("winner"), Math.min(520, index * 90 + 420));
   return node;
 }
 
 // ------------------------------------------------------------------ elevators and results
-export function buildFleet(cars) {
+export function buildFleet(cars, building) {
   $("fleet").classList.toggle("compact", cars.length > 6);
+  $("fleet").classList.toggle("tiny", cars.length > 10);
   $("fleet").replaceChildren(...cars.map((car, i) => {
-    const node = el("div", "", el("b", "", car.id), el("span", ""), el("strong", ""), el("small", ""), el("i", "", el("u", "")));
+    const node = el("div", "", el("b", "", car.id), el("span", ""), el("strong", ""), el("small", "plan"),
+      el("small", "floors", el("em", "", "Floors "), fmtFloors(car.floors, building)), el("i", "", el("u", "")));
     node.style.setProperty("--car", carColor(i));
     return node;
   }));
@@ -74,14 +77,14 @@ export function buildFleet(cars) {
 export function updateFleet(cars) {
   [...$("fleet").children].forEach((node, i) => {
     const car = cars[i];
-    const [, where, load, next, meter] = node.children;
+    const [, where, load, next, , meter] = node.children;
     meter.firstChild.style.transform = `scaleX(${Math.min(1, car.load / car.cap)})`;
     const floor = Math.round(car.y);
     const arrow = car.dir > 0 ? "▲" : car.dir < 0 ? "▼" : "";
     const set = (target, value) => { if (target.textContent !== value) target.textContent = value; };
     set(where, `${arrow} ${floor}`);
     set(load, `${car.load}/${car.cap}`);
-    set(next, car.queue.length ? `Next: ${car.queue.slice(0, 6).join(" · ")}${car.queue.length > 6 ? " …" : ""}` : "Idle");
+    set(next, carPlan(car));
   });
 }
 

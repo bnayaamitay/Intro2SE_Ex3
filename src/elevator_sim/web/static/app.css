@@ -111,16 +111,20 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 308px; gap: 10px; pa
 .car-card.winner .gap-value { color: var(--car); }
 .car-card .detail { font-size: 10.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .car-card .tag { font-size: 9px; font-weight: 700; letter-spacing: .08em; color: #0b1020; background: var(--car);
-  border-radius: 4px; padding: 0 5px; opacity: 0; transform: scale(.7); transition: .3s var(--ease); }
-.car-card.off { opacity: .42; }
-.car-card.off .cost { font-size: 11px; color: var(--faint); }
-.car-card.off .gap { visibility: hidden; }
+  border-radius: 4px; padding: 0 5px; }
+.car-card .brief { display: none; }
+.car-card.off { background: repeating-linear-gradient(135deg, rgba(150, 175, 230, .06) 0 5px, transparent 5px 11px); border-style: dashed; }
+.car-card.off b { color: var(--dim); }
+.car-card.off b::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--car); }
+.car-card.off .cost { font: 600 11px var(--mono); letter-spacing: 0; color: var(--dim); line-height: 22px; }
+.car-card.off .gap { display: none; }
+.car-card.off .detail { font-size: 12px; color: var(--text); white-space: normal; margin: auto 0; }
 .car-card.winner { background: color-mix(in srgb, var(--car) 15%, transparent); border-color: color-mix(in srgb, var(--car) 70%, transparent);
   box-shadow: inset 0 0 18px color-mix(in srgb, var(--car) 22%, transparent); }
 .car-card.winner .cost { color: var(--car); text-shadow: 0 0 12px color-mix(in srgb, var(--car) 55%, transparent); }
-.car-card.winner .tag { opacity: 1; transform: none; }
 .d-cars.dense .car-card { padding: 5px 5px; }
-.d-cars.dense .detail, .d-cars.dense .tag, .d-cars.dense .cost em { display: none; }
+.d-cars.dense .detail, .d-cars.dense .tag, .d-cars.dense .cost em, .d-cars.dense .off .cost { display: none; }
+.d-cars.dense .off .brief { display: block; margin: auto 0; font-size: 10.5px; line-height: 1.25; text-align: center; color: var(--dim); }
 .d-cars.dense .car-head { flex-direction: column; gap: 0; }
 .d-cars.dense .cost { margin-left: 0; font-size: 13px; }
 .d-cars.dense .gap { flex-direction: column; align-items: stretch; gap: 2px; }
@@ -155,11 +159,13 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 308px; gap: 10px; pa
 .fleet strong { font-size: 13px; font-weight: 600; white-space: nowrap; }
 .fleet span { font-size: 11px; color: var(--dim); }
 .fleet small { grid-column: 1 / -1; letter-spacing: 0; text-transform: none; font-weight: 400; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fleet .floors { color: var(--dim); white-space: normal; }
+.fleet .floors em { font-style: normal; color: var(--faint); }
 .fleet i { grid-column: 1 / -1; height: 3px; margin-top: 4px; border-radius: 2px; overflow: hidden; background: rgba(255, 255, 255, .1); }
 .fleet u { display: block; height: 100%; background: var(--car); transform-origin: left; transform: scaleX(0); transition: transform .4s var(--ease); }
 .fleet.compact { gap: 3px; }
 .fleet.compact div { padding: 1px 8px; }
-.fleet.compact small, .fleet.compact i { display: none; }
+.fleet.compact .plan, .fleet.compact i, .fleet.tiny .floors { display: none; }
 .dock { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); display: flex; align-items: center; gap: 14px;
   padding: 7px 8px 7px 14px; border-radius: 14px; white-space: nowrap; background: rgba(12, 18, 34, .78); }
 .dock label { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--dim); }

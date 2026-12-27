@@ -5,11 +5,13 @@ import {
 } from "./panels.js";
 import { openSheet, updateLink, updateLinkFromState, wireConnect } from "./connect.js";
 import { BuildingScene } from "./scene.js";
-import { HoldQueue, carColor, fmtClock, interpolateCars } from "./viewmodel.js";
+import { CarMotion, HoldQueue, carColor, fmtClock, interpolateCars, isLeap } from "./viewmodel.js";
 
 const token = new URLSearchParams(location.hash.slice(1)).get("t") || "";
 const queue = new HoldQueue(1.2);
-let hello, scene, state, previous, stateAt = 0, gap = 0.05, from = 0, previewId = null, csvView = "empty";
+const motion = new CarMotion();
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+let hello, scene, state, previous, stateAt = 0, gap = 0.05, from = 0, previewId = null, csvView = "empty", drawnAt = 0;
 
 // ------------------------------------------------------------------ server
 async function request(path, body) {
@@ -68,7 +70,7 @@ const handlers = {
   reset: clearRun,
   decision: (d) => {
     queue.push(d);
-    addHistory(d, carIds(), (old) => showDecision(old, carIds(), queue.skipped));
+    addHistory(d, carIds(), (old) => showDecision(old, hello.cars, queue.skipped));
   },
   log: addActivity,
   link: updateLink,
@@ -86,7 +88,7 @@ function onHello(data) {
   const names = { mci: "Marginal cost", greedy: "Greedy", nearest: "Nearest car", round_robin: "Round robin" };
   options("algorithm", data.algorithms, (v) => names[v] || v);
   options("traffic", data.presets, (v) => (v === "off" ? "Off" : v.replace("_", " ").replace(/^./, (c) => c.toUpperCase())));
-  buildFleet(data.cars);
+  buildFleet(data.cars, data.floors);
   clearRun();
   if (!first) return;
   from = data.lobby;
@@ -102,12 +104,14 @@ function onHello(data) {
 
 function layoutScene() {
   const view = $("viewport");
-  scene.resize(view.clientWidth, view.clientHeight, { left: 156, right: 10, top: 6, bottom: 46 });
+  scene.resize(view.clientWidth, view.clientHeight, { left: 156, right: 14, top: 34, bottom: 48 });
 }
 
 function onState(next) {
   const now = performance.now();
-  gap = Math.min(0.2, Math.max(0.03, (now - stateAt) / 1000));
+  const silence = (now - stateAt) / 1000;
+  if (isLeap(state, next, silence)) motion.leap();
+  gap = Math.min(0.2, Math.max(0.03, silence));
   previous = state;
   state = next;
   stateAt = now;
@@ -163,7 +167,7 @@ function frame() {
   const now = performance.now() / 1000;
   const decision = queue.next(now);
   if (decision) {
-    showDecision(decision, carIds(), queue.skipped);
+    showDecision(decision, hello.cars, queue.skipped);
     scene?.showDecision(decision);
   }
   if (state) {
@@ -171,7 +175,9 @@ function frame() {
     $("elapsed").textContent = `t + ${Math.floor(state.t)} s`;
     if (scene) {
       scene.setHour(7 + state.t / 3600);
-      scene.render(interpolateCars(previous?.cars, state.cars, (performance.now() - stateAt) / 1000 / gap));
+      const cars = interpolateCars(previous?.cars, state.cars, (performance.now() - stateAt) / 1000 / gap);
+      scene.render(calm.matches ? cars : motion.step(cars, Math.min(0.1, now - drawnAt)));
+      drawnAt = now;
     }
   }
   requestAnimationFrame(frame);
