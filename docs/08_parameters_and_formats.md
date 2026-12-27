@@ -23,7 +23,7 @@ Units: seconds, **floors** (distance), floors/s, floors/s², kg.
 | `elevators[].id` | `E1`…`E4` | unique |
 | `elevators[].floors` | all | the floors this car serves (subset of the building) |
 | `elevators[].initial_floor` | `0` | where the car starts |
-| `elevators[].max_weight_kg` / `max_persons` | `1000` / `13` | limits; the planner uses `min(max_persons, max_weight_kg // mean_weight_kg)` |
+| `elevators[].max_weight_kg` / `max_persons` | `1000` / `13` | limits; the planner plans for a weight-safe number of people, 12 here (`SimulationConfig.safe_capacity`) |
 | `elevators[].door_open_s` / `door_close_s` | `2.0` / `2.5` | door times |
 | `elevators[].max_speed_floors_per_s` | `0.7` | ≈ 2.5 m/s with 3.5 m floors |
 | `elevators[].acceleration_floors_per_s2` | `0.3` | ≈ 1 m/s² |
@@ -42,7 +42,7 @@ Units: seconds, **floors** (distance), floors/s, floors/s², kg.
 ### `passengers`
 | Key | Default | Meaning |
 |---|---|---|
-| `mean_weight_kg`, `weight_stddev_kg` | `75`, `12` | person weight (load sensor, weight limit, capacity) |
+| `mean_weight_kg`, `weight_stddev_kg` | `75`, `12` | person weight (load sensor, weight limit, safe capacity) |
 
 ### `dispatcher`
 | Key | Default | Meaning |
@@ -50,12 +50,20 @@ Units: seconds, **floors** (distance), floors/s, floors/s², kg.
 | `algorithm` | `"mci"` | `mci` (ours), `greedy`, `nearest`, `round_robin` |
 | `objective.wait_weight` / `ride_weight` | `1.0` / `1.0` | weights of waiting and riding time (1/1 = journey time) |
 | `objective.fairness_threshold_s` / `fairness_weight` | `60` / `0.05` | quadratic penalty for waits above the threshold |
-| `objective.route_end_weight` | `0.5` | look-ahead: cost per second until the car is free again |
+| `objective.route_end_weight` | `0.1` | look-ahead: cost per second until the car is free again … |
+| `objective.route_end_load_weight` | `0.2` | … plus this much for each call per minute per car |
 | `constraints.monotone_ride` | `false` | forbid riding in the wrong direction |
-| `parking.enabled` | `true` | send idle cars to the floors where demand is expected |
-| `parking.idle_delay_s` | `3.0` | idle time before parking |
+| `parking.enabled` | `true` | send idle cars to where the next call can be reached quickly |
+| `parking.idle_delay_s` | `0.0` | idle time before parking |
 | `parking.demand_window_s` | `600` | sliding window of the traffic analyzer |
 | `parking.lobby_prior_weight` | `1.0` | prior demand at the lobby (as if 1 recent call) |
+| `parking.uniform_prior_weight` | `0.2` | prior demand at every floor, in calls |
+| `parking.unavailable_prob` | `0.3` | chance that the nearest car cannot take the next call (0 ≤ p < 1) |
+| `parking.busy_weight` | `0.5` | share of a busy car's remaining work that counts as its delay |
+| `parking.min_gain_s` | `0.2` | move only if the expected response time drops by more than this |
+
+The `dispatcher` values and `mean_weight_kg` are sent to the ESP32 with `SETTINGS` ([06](06_protocol_and_esp32.md)). The five keys
+`route_end_load_weight`, `uniform_prior_weight`, `unavailable_prob`, `busy_weight` and `min_gain_s` need firmware 2.1.0.
 
 ### `sensors`, `simulation`, `remote`, `output`
 | Key | Default | Meaning |
@@ -82,6 +90,8 @@ R0002,12.73,0,13
 
 * sorted by `time_s`, then `request_id`; ids are unique (zero-padded, so text order = numeric order)
 * `src ≠ dst`, both floors exist, and at least one car serves both (rule 6)
+* errors name the file, the line and the column. `python -m elevator_sim validate -r requests.csv` checks a file, also for requests that
+  no car can serve; the 3D page shows the same checks before a run starts
 
 ## 8.4 Simulator output (Task 10): `output.csv` (contract §12)
 
@@ -115,6 +125,7 @@ ride = DROPOFF − PICKUP, total = DROPOFF − ASSIGN) from the file alone.
 journey time (the objective); people left behind; prediction error; stops and distance per car; twin
 corrections (`twin_corrections`, top level for every run); `door_obstructions` and `sensor_alarms` (alarm
 name -> count; `OVERLOAD`, `VIBRATION`, `DOOR_OBSTRUCTED`, sampled in the cruise and at each door closing);
-and, for runs through the C++ core, a `remote` block with the round trip and on-device compute time.
+and, for runs through the C++ core, a `remote` block with the round trip, the compute time of an answer (`device_compute_us_avg`) and of the
+parking after it (`device_parking_us_avg`, since 2.1.0; both are whole microseconds, rounded down).
 `remote.target` says what answered: `host build` (the firmware core compiled for the PC, over a pipe or
 loopback TCP; the algorithm is then labelled `<alg>@host-firmware`) or `esp32 board`.
