@@ -17,6 +17,8 @@ from typing import Iterable, Sequence
 from ..config import SimulationConfig
 from ..kinematics import rest_to_rest_time
 
+MAX_CALLS = 512      # calls remembered inside the window (the size of the board's table)
+
 
 @dataclass(frozen=True)
 class TrafficSnapshot:
@@ -47,7 +49,7 @@ class TrafficAnalyzer:
         self.lobby_prior = lobby_prior
         self.uniform_prior = uniform_prior
         self._first_time: float | None = None
-        self._events: deque[tuple[float, int, int]] = deque()
+        self._events: deque[tuple[float, int, int]] = deque(maxlen=MAX_CALLS)
 
     @classmethod
     def from_config(cls, cfg: SimulationConfig) -> "TrafficAnalyzer":

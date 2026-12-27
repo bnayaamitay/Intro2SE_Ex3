@@ -117,7 +117,7 @@ function onState(next) {
   updateLinkFromState(next);
   updateFleet(next.cars);
   updateMetrics(next.metrics);
-  if (next.message && next.message !== previous?.message) toast(next.message, 6000);
+  if (next.message && next.message !== previous?.message) toast(next.message, Math.max(6000, 60 * next.message.length));
   if (next.file && (csvView === "empty" || csvView === "running")) {
     csvView = "running";
     showCsv("running");

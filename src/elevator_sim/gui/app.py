@@ -27,7 +27,7 @@ from ..board.session import BoardSession, LinkState
 from ..config import SimulationConfig
 from ..contract import Request
 from ..dispatch import create_allocator
-from ..dispatch.remote import RemoteAllocator
+from ..dispatch.remote import FirmwareOutdatedError, RemoteAllocator, check_firmware
 from ..generator import PRESETS, RequestGenerator, with_preset
 from ..model import Passenger, PassengerState
 from ..simulator import SimEvent, Simulation
@@ -277,6 +277,7 @@ class ElevatorApp:
     def _make_allocator(self, transport: str):
         """The board is reached through the session's worker thread, so this never touches the network."""
         if transport == "tcp":
+            check_firmware(self.session.info.device)
             return RemoteAllocator(self.cfg.settings, None, self.algorithm.get(), executor=self.session)
         return create_allocator(self.cfg, self.algorithm.get(), transport)
 
@@ -338,6 +339,10 @@ class ElevatorApp:
         if self.session.state is not LinkState.LOST:
             self.session.disconnect()
         self.reset()
+        if isinstance(exc, FirmwareOutdatedError):
+            self._log(f"{exc} Switched to the local Python allocator")
+            messagebox.showerror("Flash the board again", f"{exc}\n\nSwitched to the local Python allocator.")
+            return
         self._log(f"ESP32 link lost ({exc}) - switched to the local Python allocator")
         if str(exc) != "disconnected":
             messagebox.showerror("ESP32 connection lost",

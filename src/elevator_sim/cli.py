@@ -20,6 +20,7 @@ from dataclasses import replace
 from .config import DEFAULT_BUILDING, ConfigError, SimulationConfig
 from .contract import ContractConfig, ContractError, Request
 from .dispatch import create_allocator
+from .dispatch.remote import ProtocolError
 from .generator import PRESETS, RequestGenerator, with_preset
 from .io_formats import metrics_from_output, read_output, read_requests, write_metrics, write_output, write_requests
 from .simulator import Simulation
@@ -70,7 +71,8 @@ def cmd_simulate(args) -> int:
                 extra["algorithm"] = f"{allocator.algorithm}@host-firmware"
             extra["remote"] = {"target": target, "device": allocator.device,
                                "round_trip_ms_avg": sum(lat) / len(lat),
-                               "round_trip_ms_max": max(lat), "device_compute_us_avg": st["avg_us"]}
+                               "round_trip_ms_max": max(lat), "device_compute_us_avg": st["avg_us"],
+                               "device_parking_us_avg": st["park_avg_us"]}
     finally:
         allocator.close()
     out = args.out or cfg.output.output_csv
@@ -81,7 +83,8 @@ def cmd_simulate(args) -> int:
     if "remote" in extra:
         r = extra["remote"]
         print(f"remote: {r['target']} ({r['device']}) | round-trip avg {r['round_trip_ms_avg']:.2f} ms, "
-              f"max {r['round_trip_ms_max']:.2f} ms | on-device compute {r['device_compute_us_avg']} us")
+              f"max {r['round_trip_ms_max']:.2f} ms | on-device compute {r['device_compute_us_avg']} us, "
+              f"then parking {r['device_parking_us_avg']} us")
     print(f"output  -> {out}\nmetrics -> {metrics}")
     return 0 if result.completed else 2
 
@@ -205,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.fn(args)
-    except (ConfigError, ContractError, ValueError, FileNotFoundError, ConnectionError) as exc:
+    except (ConfigError, ContractError, ProtocolError, ValueError, FileNotFoundError, ConnectionError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

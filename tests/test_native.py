@@ -104,16 +104,50 @@ def test_config_too_many_json_nodes_fails_cleanly(dev):
     assert dev.request("PING").startswith("PONG")
 
 
-def test_passenger_table_overflow_is_refused_not_corrupted(dev):
+def test_passenger_table_overflow_is_answered_not_corrupted(dev):
+    """The table holds 128 people; later calls still get a car that serves them (1.x and 2.0 refused them)."""
     cars = [elevator(f"E{i:02d}", persons=200, weight=20000) for i in range(16)]
     assert _config_reply(dev, building(elevators=cars)) == "OK CONFIG"
     replies = [dev.request(dumps({"request_id": f"R{i}", "time_s": 0.0, "src": i % 3, "dst": 5 + i % 14}))
                for i in range(150)]
-    ok = [r for r in replies if r.startswith("{")]
-    refused = [r for r in replies if r.startswith("ERR capacity full")]
-    assert len(ok) == 128 and len(refused) == 22
+    answers = [json.loads(r) for r in replies]
+    assert [a["request_id"] for a in answers] == [f"R{i}" for i in range(150)]
+    assert {a["elevator_id"] for a in answers} <= {c["id"] for c in cars}
     assert dev.request("PING").startswith("PONG")
-    assert "errors=22" in dev.request("STATS")
+    assert "requests=150" in (stats := dev.request("STATS")) and "errors=0" in stats
+
+
+def test_new_settings_keys_are_checked(dev):
+    for key in ("route_end_load_weight", "uniform_prior_weight", "unavailable_prob", "busy_weight", "min_gain_s"):
+        assert dev.request(f'SETTINGS {{"{key}":0.5}}') == "OK SETTINGS"
+        assert dev.request(f'SETTINGS {{"{key}":-0.1}}') == f"ERR {key}"
+    assert dev.request('SETTINGS {"unavailable_prob":1}') == "ERR unavailable_prob"
+
+
+def test_stats_report_the_time_before_and_after_the_answer(dev, cfg):
+    assert _config_reply(dev, cfg.contract.to_dict()) == "OK CONFIG"
+    for i in range(20):
+        assert dev.request(dumps({"request_id": f"R{i}", "time_s": 5.0 * i, "src": i % 7, "dst": 9})).startswith("{")
+    stats = {k: int(v) for k, v in (kv.split("=") for kv in dev.request("STATS").split()[1:])}
+    assert stats["requests"] == 20
+    assert {"avg_us", "max_us", "park_avg_us", "park_max_us"} <= set(stats)
+    assert stats["avg_us"] <= stats["max_us"]
+    assert 0 < stats["park_max_us"] and stats["park_avg_us"] <= stats["park_max_us"]
+
+
+def test_floors_too_far_apart_are_refused(dev):
+    far = [0, 1, 200]
+    assert _config_reply(dev, building(elevators=[elevator("A", far)], floors=far)) == "ERR too many floors"
+    assert _config_reply(dev, building(elevators=[elevator("A", [0, 1, 127])], floors=[0, 1, 127])) == "OK CONFIG"
+
+
+def test_report_with_too_many_stops_is_ignored(dev, cfg):
+    assert _config_reply(dev, cfg.contract.to_dict()) == "OK CONFIG"
+    state = {"elevator_id": "E1", "time_s": 1.0, "floor": 3, "queue": [i % 20 for i in range(300)]}
+    dev.send(dumps(state))
+    dev.send(dumps({**state, "elevator_id": "E2"}))         # the 320 stops of the table are used up
+    assert "states=1 " in (stats := dev.request("STATS")) and "errors=1" in stats
+    assert dev.request(dumps({"request_id": "R1", "time_s": 2, "src": 0, "dst": 3})).startswith("{")
 
 
 def test_remote_allocator_rejects_bad_device(native_binary, cfg):

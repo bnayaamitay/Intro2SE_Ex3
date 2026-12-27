@@ -19,7 +19,7 @@ from ..config import ALGORITHMS, ROOT, SimulationConfig
 from ..contract import ContractConfig, Request
 from ..dispatch import create_allocator
 from ..dispatch.allocator import Allocator, Decision
-from ..dispatch.remote import RemoteAllocator
+from ..dispatch.remote import FirmwareOutdatedError, RemoteAllocator, check_firmware
 from ..generator import PRESETS, RequestGenerator, with_preset
 from ..io_formats import write_output
 from ..model import CarPhase, Passenger, PassengerState
@@ -81,7 +81,8 @@ class SimController:
         try:
             self.sim = self._new_simulation()
         except Exception as exc:  # noqa: BLE001 - any allocator problem is shown to the user
-            self.message = f"{SOURCE_NAMES[self.source]} is not available: {exc}. Using the Python twin."
+            reason = str(exc).rstrip(".")
+            self.message = f"{SOURCE_NAMES[self.source]} is not available: {reason}. Using the Python twin."
             self.source = "python"
             self.sim = self._new_simulation()
         self.sim.listeners.append(self._on_sim_event)
@@ -105,6 +106,7 @@ class SimController:
         return Simulation(self.cfg, allocator)
 
     def _board_allocator(self) -> RemoteAllocator:
+        check_firmware(self.session.info.device)
         return RemoteAllocator(self.cfg.settings, None, self.algorithm, executor=self.session)
 
     def close(self) -> None:
@@ -210,12 +212,15 @@ class SimController:
         """Carry on the paused run with a Python twin that heard everything the board heard."""
         if not self.down:
             raise ValueError("the board link is not down")
+        self._continue_python()
+        self.session.disconnect()               # the lost link is given up: the pill shows Python again
+        self.message = "The Python twin continues from where the board stopped. Press play."
+
+    def _continue_python(self) -> None:
         twin = create_allocator(self.cfg, self.algorithm, SOURCES["python"])
         self._replay(twin, self.sim.allocator.history)
         self._adopt(twin)
         self.source, self.down = "python", False
-        self.session.disconnect()               # the lost link is given up: the pill shows Python again
-        self.message = "The Python twin continues from where the board stopped. Press play."
 
     @staticmethod
     def _replay(twin: Allocator, history: list) -> None:
@@ -345,6 +350,8 @@ class SimController:
         self.running = self._stepping = self.waiting = False
         if self.source == "python":
             self.message = f"The simulation stopped: {exc}"
+        elif isinstance(exc, FirmwareOutdatedError):
+            self._give_up_board(exc)
         elif self.source == "esp32":
             self._lose(str(exc))
         else:
@@ -359,8 +366,18 @@ class SimController:
         self.message = f"The board link dropped ({reason}). The run is paused."
         self._log(self.message, "warn")
 
+    def _give_up_board(self, exc: FirmwareOutdatedError) -> None:
+        """The board cannot decide for this program: keep the run, and let the Python twin decide."""
+        self._continue_python()
+        self.message = f"{exc} The Python twin takes over. Press play."
+        self._log(self.message, "warn")
+
     def _resume(self) -> None:
-        allocator = self._board_allocator()
+        try:
+            allocator = self._board_allocator()
+        except FirmwareOutdatedError as exc:
+            self._give_up_board(exc)
+            return
         allocator.resume(self.sim.allocator.history)
         self._adopt(allocator)
         self.down = False

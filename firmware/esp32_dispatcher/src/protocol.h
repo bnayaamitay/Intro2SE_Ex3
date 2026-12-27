@@ -14,7 +14,9 @@
 //                                               "cars":[[id,score,marginal,board,arrival],..]}  (last Request;
 //                                               null values: car not eligible or not considered) | ERR no scores
 //   STATS                                  -> STATS requests=.. states=.. corrections=.. errors=..
-//                                                   avg_us=.. max_us=..
+//                                                   avg_us=.. max_us=.. park_avg_us=.. park_max_us=..
+//                                             avg/max: from reading a Request to its answer; park_*: moving the idle
+//                                             cars after the answer was sent (averages are per Request)
 //   anything malformed                     -> ERR <reason>   (for ElevatorState: counted only)
 #pragma once
 #include <stddef.h>
@@ -32,6 +34,10 @@ class ProtocolHandler {
   // `micros_now` is a monotonic microsecond clock used only for latency statistics.
   bool handle(const char* line, char* out, size_t out_size, uint32_t (*micros_now)());
 
+  // Call this after every line, when its reply is on the way and before the next line is read:
+  // work that nobody waits for (deciding again where the idle cars wait).
+  void afterReply(uint32_t (*micros_now)());
+
   const Twin& twin() const { return twin_; }
   uint32_t requests() const { return requests_; }
 
@@ -41,6 +47,19 @@ class ProtocolHandler {
   bool parseFloors(int node, int* out, int* n, const char** err);
   int carIndex(const JNode& id) const;
   void writeScores(char* out, size_t out_size) const;
+  bool request(int root, char* out, size_t out_size, uint32_t (*micros_now)());
+  void elevatorState(int root);
+
+  // Total and longest duration of one kind of work.
+  struct Timing {
+    uint64_t total_us = 0;
+    uint32_t max_us = 0;
+    void add(uint32_t us) {
+      total_us += us;
+      if (us > max_us) max_us = us;
+    }
+    unsigned long average(uint32_t count) const { return count ? (unsigned long)(total_us / count) : 0; }
+  };
 
   Json json_;
   Twin twin_;
@@ -49,14 +68,14 @@ class ProtocolHandler {
   CarScore trace_[MAX_CARS];
   char scored_id_[64] = {0};     // request_id of the traced decision ("" if longer)
   uint32_t requests_ = 0, states_ = 0, errors_ = 0;
-  uint64_t total_us_ = 0;
-  uint32_t max_us_ = 0;
+  Timing answer_, park_;
+  bool after_ = false;           // the last line was an answered Request
 };
 
 // Static RAM budget. The ESP32 DRAM segment holds ~125 KB of static data in total and the
 // WiFi stack already uses most of it, so the handler (the only large object) is capped.
 // Pointers are 8 bytes on the 64-bit host and 4 on the ESP32, so the host bound is looser.
 static_assert(sizeof(ProtocolHandler) <= 60 * 1024, "ProtocolHandler outgrew the ESP32 static RAM budget");
-static_assert(sizeof(World) <= 12 * 1024, "planner World outgrew its budget");
+static_assert(sizeof(World) <= 8 * 1024, "planner World outgrew its budget");
 
 }  // namespace sed

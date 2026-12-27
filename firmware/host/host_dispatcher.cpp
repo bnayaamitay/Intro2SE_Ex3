@@ -24,6 +24,7 @@ int main() {
     if (line.empty()) continue;
     if (line == "QUIT") break;
     if (handler.handle(line.c_str(), out, sizeof out, micros_now)) std::cout << out << '\n' << std::flush;
+    handler.afterReply(micros_now);
   }
   return 0;
 }

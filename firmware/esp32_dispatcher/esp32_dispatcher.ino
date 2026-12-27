@@ -49,7 +49,7 @@ static size_t mgmtLen = 0;
 static char reply[1536];   // fits a SCORES line for 16 cars
 static const uint32_t CLIENT_IDLE_MS = 8000;
 
-static sed::ProtocolHandler handler;  // twin + planner + JSON pool: ~53 KB static (see docs/06), no heap
+static sed::ProtocolHandler handler;  // twin + planner + JSON pool: ~51 KB static, plus 8 KB in planner.cpp; no heap
 WiFiServer server(TCP_PORT);
 WiFiClient client;
 static uint32_t lastClientRx = 0;
@@ -148,9 +148,12 @@ static void handleLine(char* line, Print& out, bool mgmtOnly) {
     }
   } else if (mgmtOnly && strncmp(line, "PING", 4) != 0 && strncmp(line, "STATS", 5) != 0) {
     out.print("ERR busy\n");   // contract traffic belongs to the TCP client
-  } else if (handler.handle(line, reply, sizeof reply, micros_now)) {  // ElevatorState has no reply
-    out.print(reply);
-    out.print('\n');
+  } else {
+    if (handler.handle(line, reply, sizeof reply, micros_now)) {  // ElevatorState has no reply
+      out.print(reply);
+      out.print('\n');
+    }
+    handler.afterReply(micros_now);   // the answer is on its way; the next line is read after this
   }
   digitalWrite(LED_PIN, LOW);
 }

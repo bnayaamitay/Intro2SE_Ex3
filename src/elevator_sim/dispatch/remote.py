@@ -3,8 +3,9 @@
 Every contract message is sent as one line of compact JSON (``docs/06_protocol_and_esp32.md``):
 the ``SimulationConfig`` once, then each ``Request`` (answered by a ``Response``) and
 each ``ElevatorState`` (no answer).  Two extra text commands exist outside the
-contract: ``PING`` and ``SETTINGS`` (project parameters such as the algorithm), and
-``STATS`` for diagnostics. ``EXPLAIN`` / ``SCORES`` fetch the per-car values of a decision for a display.
+contract: ``PING`` and ``SETTINGS`` (project parameters such as the algorithm; needs
+firmware 2.1.0), and ``STATS`` for diagnostics. ``EXPLAIN`` / ``SCORES`` fetch the per-car
+values of a decision for a display.
 
 Transports:
 * ``TcpTransport``        - WiFi TCP socket to the ESP32 (default 192.168.4.1:5005)
@@ -14,6 +15,7 @@ Transports:
 from __future__ import annotations
 
 import json
+import re
 import socket
 import subprocess
 import time
@@ -26,9 +28,35 @@ from ..config import Settings, SimulationConfig
 from ..contract import ContractConfig, ContractError, ElevatorState, Request, Response
 from .allocator import MODES, Allocator, CarScore, Decision
 
+MIN_FIRMWARE = (2, 1, 0)        # the first version with allocation algorithm v2
+
 
 class ProtocolError(RuntimeError):
     """The device answered something unexpected."""
+
+
+class FirmwareOutdatedError(ProtocolError):
+    """The device runs an older allocation algorithm than this program; the message says what to do."""
+
+    def __init__(self, hello: str, fix: str = ""):
+        found, needed = firmware_version(hello), ".".join(map(str, MIN_FIRMWARE))
+        has = f"has old firmware ({'.'.join(map(str, found))})" if found else "has old firmware"
+        super().__init__(f"The board {has}, but this program needs {needed} or newer. "
+                         + (fix or "Please flash the board again: connect it with the USB cable and run "
+                                   "`pio run -d firmware -e esp32c6 -t upload`."))
+
+
+def firmware_version(hello: str) -> tuple[int, ...] | None:
+    """The version in a ``PONG <name> <version>`` greeting, if it has one."""
+    match = re.match(r"PONG \S+ (\d+)\.(\d+)\.(\d+)\b", hello)
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def check_firmware(hello: str, fix: str = "") -> None:
+    """Raise ``FirmwareOutdatedError`` if the greeting names a version that is too old for this program."""
+    version = firmware_version(hello)
+    if version is not None and version < MIN_FIRMWARE:
+        raise FirmwareOutdatedError(hello, fix)
 
 
 def dumps(obj) -> str:
@@ -42,9 +70,12 @@ def settings_message(settings: Settings, algorithm: str) -> str:
         "algorithm": algorithm,
         "wait_weight": o.wait_weight, "ride_weight": o.ride_weight,
         "fairness_threshold_s": o.fairness_threshold_s, "fairness_weight": o.fairness_weight,
-        "route_end_weight": o.route_end_weight, "monotone_ride": d.constraints.monotone_ride,
+        "route_end_weight": o.route_end_weight, "route_end_load_weight": o.route_end_load_weight,
+        "monotone_ride": d.constraints.monotone_ride,
         "parking": k.enabled, "idle_delay_s": k.idle_delay_s, "demand_window_s": k.demand_window_s,
-        "lobby_prior_weight": k.lobby_prior_weight, "mean_weight_kg": settings.passengers.mean_weight_kg,
+        "lobby_prior_weight": k.lobby_prior_weight, "uniform_prior_weight": k.uniform_prior_weight,
+        "unavailable_prob": k.unavailable_prob, "busy_weight": k.busy_weight, "min_gain_s": k.min_gain_s,
+        "mean_weight_kg": settings.passengers.mean_weight_kg,
     })
 
 
@@ -203,7 +234,11 @@ class RemoteAllocator(Allocator):
         if not hello.startswith("PONG"):
             raise ProtocolError(f"unexpected greeting {hello!r}")
         self.device = hello
+        fix = "Rebuild the host program with `make native`." if isinstance(transport, SubprocessTransport) else ""
+        check_firmware(hello, fix)
         ok = transport.request(settings_message(self.settings, self.algorithm))
+        if ok == "ERR unknown settings key":
+            raise FirmwareOutdatedError(hello, fix)
         if ok != "OK SETTINGS":
             raise ProtocolError(f"settings rejected: {ok!r}")
 

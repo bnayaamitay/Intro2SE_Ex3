@@ -3,7 +3,8 @@ CXX ?= clang++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -ffp-contract=off
 
 FW_SRC = firmware/esp32_dispatcher/src/planner.cpp firmware/esp32_dispatcher/src/json.cpp \
-         firmware/esp32_dispatcher/src/twin.cpp firmware/esp32_dispatcher/src/protocol.cpp
+         firmware/esp32_dispatcher/src/traffic.cpp firmware/esp32_dispatcher/src/twin.cpp \
+         firmware/esp32_dispatcher/src/sync.cpp firmware/esp32_dispatcher/src/protocol.cpp
 .PHONY: native test test-fast coverage gui benchmark generate simulate clean
 
 native: build/host_dispatcher build/wifi_sim

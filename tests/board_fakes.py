@@ -216,6 +216,30 @@ class TwinBoard(FakeBoardServer):
         self._scores = "SCORES " + json.dumps({"request_id": d.request_id, "mode": d.mode, "cars": cars})
 
 
+class OldFirmware:
+    """Answers ``PING`` and ``SETTINGS`` like firmware 2.0.0 (or like one that does not tell its version)."""
+    hello = "PONG SmartElevatorESP32 2.0.0"
+    flashed = False             # True: behaves like current firmware
+
+    def _reply(self, text):
+        if self.flashed:
+            return super()._reply(text)
+        if text == "PING":
+            return self.hello
+        if text.startswith("SETTINGS") and "min_gain_s" in text:
+            self.lines.append(text)
+            return "ERR unknown settings key"
+        return super()._reply(text)
+
+
+class OldBoard(OldFirmware, FakeBoardServer):
+    pass
+
+
+class OldTwinBoard(OldFirmware, TwinBoard):
+    pass
+
+
 class FakeNet(HostWifi):
     """This computer's Wi-Fi and what it can reach: the board is at 192.168.4.1 on its own hotspot and at
     ``STATION_IP`` on the network it joined."""

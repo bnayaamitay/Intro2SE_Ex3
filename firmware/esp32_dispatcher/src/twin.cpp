@@ -3,11 +3,9 @@
 #include "twin.h"
 
 #include <math.h>
-#include <string.h>
 
 namespace sed {
 
-static const double INF = 1e300;
 static const double EPSK = 1e-9;
 
 // ------------------------------------------------------------- kinematics.MotionProfile
@@ -66,116 +64,141 @@ void Profile::stateAt(double t, double* x, double* v) const {
 
 // ----------------------------------------------------------------------------- setup
 void Twin::reset() {
-  for (int i = 0; i < TW_MAX_PAX; i++) pax_[i] = TPax();
-  for (int i = 0; i < TW_MAX_STOPS; i++) stopUsed_[i] = false;
-  for (int i = 0; i < MAX_CARS; i++) hasParkTarget_[i] = false;
-  nextPid_ = 0; boardSeq_ = 0; rr_ = 0; evHead_ = evCount_ = 0; now = 0; corrections = 0;
+  nlive_ = 0;
+  for (int i = 0; i < MAX_PAX; i++) order_[i] = (uint8_t)i;
+  for (int s = 0; s < MAX_STOPS; s++) stopNext_[s] = (int16_t)(s + 1 < MAX_STOPS ? s + 1 : -1);
+  freeFirst_ = 0;
+  freeStops_ = MAX_STOPS;
+  boardSeq_ = 0;
+  rr_ = 0;
+  repark_ = -1;
+  autoPark_ = true;
+  parkingVotes_ = 1;
+  expected_ = received_ = 0;
+  now = 0;
+  corrections = 0;
 }
 
 void Twin::finishConfig() {
   for (int i = 0; i < ncars; i++) {
     Params& p = params[i];
     TCar& c = cars[i];
-    p.floor_height = 1.0; p.vmax = c.vmax; p.accel = c.accel;
+    p.vmax = c.vmax; p.accel = c.accel;
     p.t_open = c.t_open; p.t_close = c.t_close; p.t_board = c.board_mean; p.t_alight = c.board_mean;
-    p.min_dwell = 0.0; p.capacity = c.capacity;
+    p.min_dwell = 0.0;
     p.w_wait = settings.w_wait; p.w_ride = settings.w_ride; p.fair_threshold = settings.fair_threshold;
-    p.fair_weight = settings.fair_weight; p.w_route_end = settings.w_route_end; p.monotone = settings.monotone;
-    c.phase = IDLE; c.nplan = 0; c.hasPark = false; c.phaseStart = 0; c.phaseEnd = INF;
-    c.moving = false; c.parkCheck = false; c.curStop = false; c.hasLast = false;
+    p.fair_weight = settings.fair_weight; p.monotone = settings.monotone;
+    c.first = -1; c.nplan = 0; c.hasPark = false; c.moving = false; c.parkCheck = false;
+    c.contact = Contact();
+    setPhase(c, IDLE, 0.0, NEVER);
   }
+  buildLegs();
+  traffic_.reset(settings.window, floors[0]);
+  parking_.configure(params, ncars, floors, nfloors, lobby, settings.lobby_prior, settings.uniform_prior,
+                     settings.unavailable_prob, settings.busy_weight, settings.min_gain);
   configured = true;
 }
 
-// ----------------------------------------------------------------------- stops / pax
-int Twin::newStop(int floor) {
-  for (int s = 0; s < TW_MAX_STOPS; s++)
-    if (!stopUsed_[s]) { stopUsed_[s] = true; stopFloor_[s] = floor; return s; }
-  return -1;
-}
-int Twin::freeStops() const {
-  int n = 0;
-  for (int s = 0; s < TW_MAX_STOPS; s++) n += !stopUsed_[s];
-  return n;
-}
-void Twin::freeStop(int s) { if (s >= 0) stopUsed_[s] = false; }
-
-int Twin::freePaxSlot() const {
-  for (int i = 0; i < TW_MAX_PAX; i++)
-    if (pax_[i].state == P_FREE || pax_[i].state == P_DELIVERED || pax_[i].state == P_LEFT) return i;
-  return -1;
-}
-
-bool Twin::full() const { return freePaxSlot() < 0 || freeStops() < 2; }
-
-int Twin::registerPax(double t, int src, int dst) {   // Simulation.register
-  if (full()) return -1;   // table full: the request is refused, nothing is overwritten
-  int slot = freePaxSlot();
-  TPax& p = pax_[slot];
-  p = TPax();
-  p.state = P_WAITING; p.pid = nextPid_++; p.treq = t; p.src = src; p.dst = dst;
-  record(t, src);
-  return slot;
-}
-
-int Twin::collect(int stop, bool pickups, int* out) const {
-  int n = 0;
-  for (int i = 0; i < TW_MAX_PAX; i++) {
-    const TPax& p = pax_[i];
-    if (pickups ? (p.state == P_WAITING && p.pick == stop)
-                : ((p.state == P_WAITING || p.state == P_RIDING) && p.drop == stop))
-      out[n++] = i;
+void Twin::buildLegs() {   // cars of equal speed and acceleration share one table
+  const int span = floors[nfloors - 1] - floors[0] + 1;
+  int used = 0;
+  for (int i = 0; i < ncars; i++) {
+    Params& p = params[i];
+    p.nlegs = 0;
+    for (int j = 0; j < i && !p.nlegs; j++) {
+      const Params& q = params[j];
+      if (q.vmax == p.vmax && q.accel == p.accel) { p.leg_s = q.leg_s; p.leg_ms = q.leg_ms; p.nlegs = q.nlegs; }
+    }
+    if (p.nlegs || used + span > LEG_POOL) continue;
+    for (int d = 0; d < span; d++) {
+      legS_[used + d] = rest_to_rest_time(d, p.vmax, p.accel);
+      legMs_[used + d] = rounded(1000.0 * legS_[used + d]);
+    }
+    p.leg_s = legS_ + used; p.leg_ms = legMs_ + used; p.nlegs = span;
+    used += span;
   }
-  for (int a = 1; a < n; a++)   // sort by pid (insertion sort, lists are short)
-    for (int b = a; b > 0 && pax_[out[b]].pid < pax_[out[b - 1]].pid; b--) {
-      int t = out[b]; out[b] = out[b - 1]; out[b - 1] = t;
-    }
-  return n;
 }
 
-int Twin::onboard(int ci, int* out) const {
-  int n = 0;
-  for (int i = 0; i < TW_MAX_PAX; i++)
-    if (pax_[i].state == P_RIDING && pax_[i].car == ci) out[n++] = i;
-  for (int a = 1; a < n; a++)
-    for (int b = a; b > 0 && pax_[out[b]].boardSeq < pax_[out[b - 1]].boardSeq; b--) {
-      int t = out[b]; out[b] = out[b - 1]; out[b - 1] = t;
-    }
-  return n;
+// ----------------------------------------------------------------------- stops / pax
+int Twin::stopAt(const TCar& c, int pos) const {
+  int s = c.first;
+  while (pos-- > 0) s = stopNext_[s];
+  return s;
+}
+
+int Twin::insertStop(int ci, int pos, int floor) {   // the caller has checked freeStops_
+  TCar& c = cars[ci];
+  int s = freeFirst_;
+  freeFirst_ = stopNext_[s];
+  freeStops_--;
+  stopFloor_[s] = floor;
+  if (pos == 0) {
+    stopNext_[s] = c.first;
+    c.first = (int16_t)s;
+  } else {
+    int prev = stopAt(c, pos - 1);
+    stopNext_[s] = stopNext_[prev];
+    stopNext_[prev] = (int16_t)s;
+  }
+  c.nplan++;
+  return s;
+}
+
+void Twin::removeAfter(TCar& c, int prev) {   // nobody uses the stop any more
+  int s = prev < 0 ? c.first : stopNext_[prev];
+  if (prev < 0) c.first = stopNext_[s];
+  else stopNext_[prev] = stopNext_[s];
+  c.nplan--;
+  stopNext_[s] = (int16_t)freeFirst_;
+  freeFirst_ = s;
+  freeStops_++;
+}
+
+void Twin::clearPlan(int ci) {
+  for (int k = 0; k < nlive_; k++) {   // nobody may point to a slot that is used again
+    Trip& t = trip_[order_[k]];
+    if (t.car == ci) t.pick = t.drop = -1;
+  }
+  while (cars[ci].nplan) removeAfter(cars[ci], -1);
 }
 
 bool Twin::stopHasWork(int stop) const {
-  for (int i = 0; i < TW_MAX_PAX; i++) {
-    const TPax& p = pax_[i];
-    if (p.state == P_WAITING && (p.pick == stop || p.drop == stop)) return true;
-    if (p.state == P_RIDING && p.drop == stop) return true;
+  for (int k = 0; k < nlive_; k++) {
+    const Trip& t = trip_[order_[k]];
+    if (t.pick == stop || t.drop == stop) return true;
   }
   return false;
 }
 
-void Twin::insertPlan(int ci, int pos, int stop) {
-  TCar& c = cars[ci];
-  for (int k = c.nplan; k > pos; k--) c.plan[k] = c.plan[k - 1];
-  c.plan[pos] = stop;
-  c.nplan++;
+int Twin::registerPax(double t, int src, int dst) {   // Simulation.register
+  int slot = order_[nlive_++];
+  Pax& p = pax_[slot];
+  p.treq = t; p.tboard = -1.0; p.src = src; p.dst = dst;
+  trip_[slot] = Trip();
+  traffic_.record(t, src);
+  return slot;
 }
-void Twin::removePlan(int ci, int pos) {
-  TCar& c = cars[ci];
-  for (int k = pos; k + 1 < c.nplan; k++) c.plan[k] = c.plan[k + 1];
-  c.nplan--;
+
+void Twin::release(int k) {
+  uint8_t slot = order_[k];
+  nlive_--;
+  for (; k < nlive_; k++) order_[k] = order_[k + 1];
+  order_[nlive_] = slot;
+}
+
+void Twin::boardNow(int slot, int ci) {
+  Trip& t = trip_[slot];
+  t.riding = true;
+  t.car = (int8_t)ci;
+  t.pick = -1;
+  t.boardSeq = ++boardSeq_;
+  pax_[slot].tboard = now;
 }
 
 // ------------------------------------------------------------------------ elevator
 void Twin::position(const TCar& c, double t, double* x, double* v) const {   // Elevator.position
   if (c.phase == MOVING && c.moving) { c.prof.stateAt(t - c.profStart, x, v); return; }
   *x = (double)c.floor; *v = 0.0;
-}
-
-int Twin::snapFloor(const TCar& c) const {
-  if (c.phase != MOVING) return c.floor;
-  double x, v;
-  position(c, now, &x, &v);
-  return (int)nearbyint(x);   // Python round(): half to even
 }
 
 void Twin::startMotion(int ci, int floor) {   // Elevator._start_motion
@@ -196,50 +219,60 @@ void Twin::finishMotion(int ci) {
 
 void Twin::openDoors(int ci) {
   TCar& c = cars[ci];
-  c.curStop = true;
-  c.curStopArrival = now;
   setPhase(c, DOOR_OPENING, now, now + c.t_open);
 }
 
 void Twin::departOrOpen(int ci) {
   TCar& c = cars[ci];
-  if (stopFloor_[c.plan[0]] == c.floor) openDoors(ci);
-  else startMotion(ci, stopFloor_[c.plan[0]]);
+  if (firstFloor(c) == c.floor) openDoors(ci);
+  else startMotion(ci, firstFloor(c));
 }
 
-void Twin::dropFromPlan(int ci, int ps) {   // Elevator._drop_from_plan
+void Twin::park(int ci, int floor) {   // Elevator.park
   TCar& c = cars[ci];
-  pax_[ps].drop = -1;
-  int k = 1;
-  while (k < c.nplan) {
-    if (!stopHasWork(c.plan[k])) { freeStop(c.plan[k]); removePlan(ci, k); }
-    else k++;
+  if (c.nplan) return;
+  c.parkCheck = false;
+  c.hasPark = true;
+  c.parkTarget = floor;
+  startMotion(ci, floor);
+}
+
+void Twin::dropFromPlan(int ci, int slot) {   // Elevator._drop_from_plan
+  TCar& c = cars[ci];
+  trip_[slot].pick = trip_[slot].drop = -1;
+  int prev = c.first;
+  while (stopNext_[prev] >= 0) {
+    if (stopHasWork(stopNext_[prev])) prev = stopNext_[prev];
+    else removeAfter(c, prev);
   }
 }
 
-double Twin::exchange(int ci, int stop) {   // Elevator._exchange (twin: mean times, no weight)
+double Twin::exchange(int ci, int stop) {   // Elevator._exchange (twin: mean times, no weight limit)
   TCar& c = cars[ci];
-  int list[TW_MAX_PAX];
   double busy = 0.0;
-  int n = collect(stop, false, list);
-  for (int k = 0; k < n; k++) {
-    TPax& p = pax_[list[k]];
-    if (p.state != P_RIDING) continue;   // (cannot happen in a valid plan)
-    p.state = P_DELIVERED;
-    busy += c.board_mean;
-  }
-  n = collect(stop, true, list);
-  for (int k = 0; k < n; k++) {
-    TPax& p = pax_[list[k]];
-    int riding = 0;
-    for (int i = 0; i < TW_MAX_PAX; i++) riding += pax_[i].state == P_RIDING && pax_[i].car == ci;
-    if (riding >= c.capacity) {
-      p.state = P_LEFT;
-      dropFromPlan(ci, list[k]);
+  int riding = 0;
+  for (int k = 0; k < nlive_;) {
+    const Trip& t = trip_[order_[k]];
+    if (t.riding && t.drop == stop) {
+      busy += c.board_mean;
+      release(k);
       continue;
     }
-    p.state = P_RIDING; p.board = now; p.car = ci; p.pick = -1; p.boardSeq = ++boardSeq_;
+    riding += t.riding && t.car == ci;
+    k++;
+  }
+  for (int k = 0; k < nlive_;) {
+    int slot = order_[k];
+    if (trip_[slot].pick != stop) { k++; continue; }
+    if (riding >= c.capacity) {   // left behind: calls again
+      dropFromPlan(ci, slot);
+      release(k);
+      continue;
+    }
+    boardNow(slot, ci);
     busy += c.board_mean;
+    riding++;
+    k++;
   }
   return busy;
 }
@@ -250,12 +283,12 @@ void Twin::onPlanChanged(int ci) {   // Elevator._on_plan_changed
     if (c.nplan) departOrOpen(ci);
   } else if (c.phase == MOVING) {
     bool has = c.nplan > 0 || c.hasPark;
-    int target = c.nplan ? stopFloor_[c.plan[0]] : c.parkTarget;
+    int target = c.nplan ? firstFloor(c) : c.parkTarget;
     if (has && (!c.moving || (double)target != c.prof.target)) startMotion(ci, target);
   } else if (c.phase == DWELL) {
-    if (stopHasWork(c.plan[0])) c.phaseEnd += exchange(ci, c.plan[0]);
+    if (stopHasWork(c.first)) c.phaseEnd += exchange(ci, c.first);
   } else if (c.phase == DOOR_CLOSING) {
-    if (stopHasWork(c.plan[0])) {
+    if (stopHasWork(c.first)) {
       double frac = 1.0;
       if (c.t_close > 0) { frac = (now - c.phaseStart) / c.t_close; if (frac > 1.0) frac = 1.0; }
       setPhase(c, DOOR_OPENING, now, now + frac * c.t_open);
@@ -267,377 +300,220 @@ void Twin::onEvent(int ci) {   // Elevator.on_event
   TCar& c = cars[ci];
   if (c.phase == IDLE) {
     c.parkCheck = false;
-    onIdle(ci);
+    if (autoPark_) tryPark(ci);
   } else if (c.phase == MOVING) {
     finishMotion(ci);
-    if (c.nplan && stopFloor_[c.plan[0]] == c.floor) {
+    if (c.nplan && firstFloor(c) == c.floor) {
       openDoors(ci);
     } else {
       c.hasPark = false;
-      setPhase(c, IDLE, now, INF);
+      setPhase(c, IDLE, now, NEVER);
     }
   } else if (c.phase == DOOR_OPENING) {
-    double dwell = exchange(ci, c.plan[0]);
+    double dwell = exchange(ci, c.first);
     setPhase(c, DWELL, now, now + dwell);
   } else if (c.phase == DWELL) {
-    setPhase(c, DOOR_CLOSING, now, now + c.t_close + 0.0);
+    setPhase(c, DOOR_CLOSING, now, now + c.t_close);
   } else if (c.phase == DOOR_CLOSING) {
-    freeStop(c.plan[0]);
-    removePlan(ci, 0);
-    c.curStop = false;
+    removeAfter(c, -1);
     if (c.nplan) {
       departOrOpen(ci);
     } else {
-      setPhase(c, IDLE, now, INF);
+      setPhase(c, IDLE, now, NEVER);
       if (settings.parking) { c.parkCheck = true; c.parkCheckAt = now + settings.idle_delay; }
     }
   }
 }
 
 // ---------------------------------------------------------------------- simulation
-double Twin::nextEventTime() const {
-  double t = INF;
-  for (int i = 0; i < ncars; i++) {
-    const TCar& c = cars[i];
-    double e = c.phase == IDLE ? (c.parkCheck ? c.parkCheckAt : INF) : c.phaseEnd;
-    if (e < t) t = e;
-  }
-  return t;
+double Twin::eventTime(const TCar& c) {   // Elevator.next_event_time
+  return c.phase == IDLE ? (c.parkCheck ? c.parkCheckAt : NEVER) : c.phaseEnd;
 }
 
-void Twin::step() {   // Simulation.step (car events only)
-  int best = -1;
-  double bt = INF;
-  for (int i = 0; i < ncars; i++) {
-    const TCar& c = cars[i];
-    double e = c.phase == IDLE ? (c.parkCheck ? c.parkCheckAt : INF) : c.phaseEnd;
-    if (e < bt) { bt = e; best = i; }
-  }
-  if (best < 0) return;
-  if (bt > now) now = bt;
+bool Twin::step(double until) {   // Simulation.step (car events only), if the next one is due by `until`
+  int best = 0;
+  for (int i = 1; i < ncars; i++)
+    if (eventTime(cars[i]) < eventTime(cars[best])) best = i;
+  double t = eventTime(cars[best]);
+  if (t >= NEVER || t > until) return false;
+  if (t > now) now = t;
+  const TCar& c = cars[best];
+  int before = c.phase;
   onEvent(best);
+  // a real car reports arrivals, departures and becoming idle (parking moves are only predictions)
+  if (c.phase != before && (c.phase == DOOR_OPENING || c.phase == MOVING || c.phase == IDLE) &&
+      (c.nplan || before == DOOR_CLOSING))
+    expectReport(best);
+  return true;
 }
 
 void Twin::advanceTo(double t) {
-  while (nextEventTime() <= t) step();
+  while (step(t)) {}
   if (t > now) now = t;
 }
 
 // ------------------------------------------------------------------------ planning
 void Twin::buildWorld() {   // Simulation.view() -> planner World
   World& w = world_;
-  w.now = now; w.npax = 0; w.nstops = 0; w.nrefs = 0; w.ncars = ncars;
-  for (int i = 0; i < TW_MAX_PAX; i++) {
-    worldIdx_[i] = -1;
-    const TPax& p = pax_[i];
-    if (p.state != P_WAITING && p.state != P_RIDING) continue;
-    Pax& x = w.pax[w.npax];
-    x.pid = p.pid; x.treq = p.treq; x.src = p.src; x.dst = p.dst;
-    x.tboard = p.state == P_RIDING ? p.board : -1.0;
-    x.dir = p.dst > p.src ? 1 : -1;
-    worldIdx_[i] = w.npax++;
-  }
-  int list[TW_MAX_PAX];
+  static int16_t place[MAX_STOPS];   // stop slot -> index in World::stops
+  w.now = now; w.ncars = ncars; w.pax = pax_;
+  int nstops = 0;
   for (int ci = 0; ci < ncars; ci++) {
     const TCar& c = cars[ci];
     Car& k = w.cars[ci];
-    k.id = ci; k.phase = c.phase; k.floor = snapFloor(c);
+    k.phase = c.phase; k.floor = c.floor;
     position(c, now, &k.x, &k.v);
     k.phase_start = c.phaseStart; k.phase_end = c.phaseEnd;
-    int n = onboard(ci, list);
-    k.on_off = (uint16_t)w.nrefs; k.non = (uint16_t)n;
-    for (int j = 0; j < n; j++) w.refs[w.nrefs++] = (uint16_t)worldIdx_[list[j]];
-    k.st_off = (uint16_t)w.nstops; k.nst = (uint16_t)c.nplan;
-    for (int s = 0; s < c.nplan; s++) {
-      Stop& st = w.stops[w.nstops++];
-      st.floor = stopFloor_[c.plan[s]];
-      n = collect(c.plan[s], true, list);
-      st.pk_off = (uint16_t)w.nrefs; st.npk = (uint16_t)n;
-      for (int j = 0; j < n; j++) w.refs[w.nrefs++] = (uint16_t)worldIdx_[list[j]];
-      n = collect(c.plan[s], false, list);
-      st.dr_off = (uint16_t)w.nrefs; st.ndr = (uint16_t)n;
-      for (int j = 0; j < n; j++) w.refs[w.nrefs++] = (uint16_t)worldIdx_[list[j]];
+    k.st_off = (uint16_t)nstops; k.nst = (uint16_t)c.nplan;
+    k.non = 0;
+    for (int s = c.first; s >= 0; s = stopNext_[s]) {
+      place[s] = (int16_t)nstops;
+      Stop& st = w.stops[nstops++];
+      st.floor = stopFloor_[s];
+      st.npk = st.ndr = 0;
+    }
+  }
+  for (int k = 0; k < nlive_; k++) {
+    const Trip& t = trip_[order_[k]];
+    if (t.pick >= 0) w.stops[place[t.pick]].npk++;
+    if (t.drop >= 0) w.stops[place[t.drop]].ndr++;
+    if (t.riding) w.cars[t.car].non++;
+  }
+  int nrefs = 0;
+  for (int i = 0; i < nstops; i++) {
+    Stop& st = w.stops[i];
+    st.pk_off = (uint16_t)nrefs; nrefs += st.npk; st.npk = 0;
+    st.dr_off = (uint16_t)nrefs; nrefs += st.ndr; st.ndr = 0;
+  }
+  for (int ci = 0; ci < ncars; ci++) {
+    Car& k = w.cars[ci];
+    k.on_off = (uint16_t)nrefs; nrefs += k.non; k.non = 0;
+  }
+  for (int k = 0; k < nlive_; k++) {
+    uint8_t slot = order_[k];
+    const Trip& t = trip_[slot];
+    if (t.pick >= 0) { Stop& st = w.stops[place[t.pick]]; w.refs[st.pk_off + st.npk++] = slot; }
+    if (t.drop >= 0) { Stop& st = w.stops[place[t.drop]]; w.refs[st.dr_off + st.ndr++] = slot; }
+    if (t.riding) {   // in boarding order
+      Car& c = w.cars[t.car];
+      int at = c.non++;
+      uint8_t* on = w.refs + c.on_off;
+      for (; at > 0 && trip_[on[at - 1]].boardSeq > t.boardSeq; at--) on[at] = on[at - 1];
+      on[at] = slot;
     }
   }
 }
 
-void Twin::admit(int ps, int ci) {   // Simulation.admit (car controller, twin mode)
-  buildWorld();
-  Result r = dispatch(world_, params, worldIdx_[ps], MODE_MARGINAL, ci);
-  if (!r.ok) return;
-  TPax& p = pax_[ps];
-  p.car = ci;
-  hasParkTarget_[ci] = false;
-  TCar& c = cars[ci];
-  // apply_insertion
-  if (r.pmerge) {
-    p.pick = c.plan[r.pidx];
-  } else {
-    int s = newStop(p.src);
-    insertPlan(ci, r.pidx, s);
-    p.pick = s;
-  }
-  if (r.dmerge) {
-    p.drop = c.plan[r.didx];
-  } else {
-    int s = newStop(p.dst);
-    insertPlan(ci, r.didx, s);
-    p.drop = s;
-  }
+double Twin::lookAheadWeight() {   // Simulation.look_ahead_weight
+  return settings.w_route_end + settings.w_route_end_load * traffic_.callsPerMin(now) / ncars;
+}
+
+void Twin::admit(int slot, const Result& r) {   // Simulation.admit: the car inserts the passenger into its plan
+  Trip& t = trip_[slot];
+  TCar& c = cars[r.car];
+  t.car = (int8_t)r.car;
+  t.pick = (int16_t)(r.pmerge ? stopAt(c, r.pidx) : insertStop(r.car, r.pidx, pax_[slot].src));
+  t.drop = (int16_t)(r.dmerge ? stopAt(c, r.didx) : insertStop(r.car, r.didx, pax_[slot].dst));
   c.hasPark = false;
   c.parkCheck = false;
-  onPlanChanged(ci);
+  onPlanChanged(r.car);
 }
 
-int Twin::onRequest(const char* rid, double t, int src, int dst, CarScore* trace) {   // TwinAllocator.on_request
-  (void)rid;
+// Cars (bit mask) that may get the call: they serve it and are not silent, unless all that serve it are.
+uint32_t Twin::candidates(int src, int dst) {   // TwinAllocator._candidates
+  uint32_t eligible = 0;
+  for (int i = 0; i < ncars; i++)
+    if (params[i].serves(src) && params[i].serves(dst)) eligible |= 1u << i;
+  if (!eligible) return 0;
+  uint32_t heard = eligible & ~silent();
+  return heard ? heard : eligible;
+}
+
+int Twin::firstToFinish(uint32_t mask) {   // TwinAllocator._first_to_finish
+  findFree();
+  int best = -1;
+  for (int i = 0; i < ncars; i++)
+    if ((mask >> i & 1u) && (best < 0 || free_[i].seconds < free_[best].seconds)) best = i;
+  return best;
+}
+
+int Twin::onRequest(double t, int src, int dst, CarScore* trace) {   // TwinAllocator.on_request
+  afterReply();
   advanceTo(t);
-  int ps = registerPax(t, src, dst);
-  if (ps < 0) return -1;
-  buildWorld();
+  uint32_t mask = candidates(src, dst);
+  if (!mask) return -1;
   int only = -1;
   if (settings.round_robin) {
-    int eligible[MAX_CARS], ne = 0;
-    for (int i = 0; i < ncars; i++)
-      if (params[i].serves(src) && params[i].serves(dst)) eligible[ne++] = i;
-    if (ne == 0) { pax_[ps].state = P_LEFT; return -1; }   // release the slot of a refused request
-    only = eligible[rr_ % ne];
-    rr_++;
+    int n = 0;
+    for (int i = 0; i < ncars; i++) n += mask >> i & 1u;
+    int nth = rr_++ % n;
+    for (only = 0; !(mask >> only & 1u) || nth-- > 0;) only++;
   }
-  Result r = dispatch(world_, params, worldIdx_[ps], settings.mode, only, trace);
-  if (!r.ok) { pax_[ps].state = P_LEFT; return -1; }
-  admit(ps, r.car);
-  return r.car;
+  int car;
+  if (nlive_ >= MAX_PAX || freeStops_ < 2) {   // full: answer without following the passenger
+    car = only >= 0 ? only : firstToFinish(mask);
+    traffic_.record(t, src);
+    for (int i = 0; trace && i < ncars; i++) trace[i] = CarScore();
+  } else {
+    int slot = registerPax(t, src, dst);
+    double mu = lookAheadWeight();
+    buildWorld();
+    Result r = dispatch(world_, params, slot, settings.mode, mu, ~mask, only, trace);
+    if (r.ok && settings.mode != MODE_MARGINAL)   // the car controller orders the stops by the marginal cost
+      r = dispatch(world_, params, slot, MODE_MARGINAL, mu, 0, r.car);
+    if (r.ok) {
+      car = r.car;
+      admit(slot, r);
+      repark_ = car;
+    } else {   // only with monotone_ride, after contradictory reports
+      release(nlive_ - 1);
+      car = firstToFinish(mask);
+    }
+  }
+  chosen(car);
+  return car;
 }
 
-// ----------------------------------------------------------------- traffic/parking
-void Twin::record(double t, int src) {   // TrafficAnalyzer.record
-  int idx = (evHead_ + evCount_) % TW_MAX_EVENTS;
-  if (evCount_ == TW_MAX_EVENTS) { evHead_ = (evHead_ + 1) % TW_MAX_EVENTS; evCount_--; }
-  evT_[idx] = t; evSrc_[idx] = src; evCount_++;
-  expire(t);
-}
-
-void Twin::expire(double t) {
-  while (evCount_ && evT_[evHead_] < t - settings.window) {
-    evHead_ = (evHead_ + 1) % TW_MAX_EVENTS;
-    evCount_--;
-  }
-}
-
-bool Twin::chooseParking(int ci, int* out) {   // ParkingPolicy.choose
-  expire(now);
-  double w[MAX_FLOORS];
-  for (int k = 0; k < nfloors; k++) w[k] = 0.01;
-  for (int k = 0; k < nfloors; k++) if (floors[k] == lobby) w[k] += settings.lobby_prior;
-  for (int e = 0; e < evCount_; e++) {
-    int src = evSrc_[(evHead_ + e) % TW_MAX_EVENTS];
-    for (int k = 0; k < nfloors; k++) if (floors[k] == src) w[k] += 1.0;
-  }
-  int others[MAX_CARS], no = 0;
+// -------------------------------------------------------------------------- parking
+void Twin::findFree() {   // Simulation.next_free of every car
+  buildWorld();
   for (int i = 0; i < ncars; i++) {
-    if (i == ci) continue;
     const TCar& c = cars[i];
-    if (c.nplan) others[no++] = stopFloor_[c.plan[c.nplan - 1]];
-    else others[no++] = hasParkTarget_[i] ? parkTargets_[i] : snapFloor(c);
-  }
-  int carFloor = snapFloor(cars[ci]);
-  bool found = false;
-  int best = 0;
-  double bestSc = 0.0;
-  const Params& p = params[ci];
-  for (int k = 0; k < nfloors; k++) {   // candidates = served floors ascending
-    int f = floors[k];
-    if (!p.serves(f)) continue;
-    double total = 0.0;
-    for (int g = 0; g < nfloors; g++) {
-      int d = floors[g] - f; if (d < 0) d = -d;
-      for (int o = 0; o < no; o++) { int e = floors[g] - others[o]; if (e < 0) e = -e; if (e < d) d = e; }
-      total += w[g] * d;
-    }
-    int dfb = f - carFloor; if (dfb < 0) dfb = -dfb;
-    int dbb = best - carFloor; if (dbb < 0) dbb = -dbb;
-    if (!found || total < bestSc - 1e-9 || (total <= bestSc + 1e-9 && dfb < dbb)) {
-      found = true; best = f; bestSc = total;
-    }
-  }
-  if (!found || best == carFloor) return false;
-  *out = best;
-  return true;
-}
-
-void Twin::park(int ci, int floor) {   // Elevator.park
-  TCar& c = cars[ci];
-  if (c.nplan || c.phase != IDLE) return;
-  c.parkCheck = false;
-  if (floor == c.floor) return;
-  c.hasPark = true;
-  c.parkTarget = floor;
-  startMotion(ci, floor);
-}
-
-void Twin::onIdle(int ci) {   // Simulation.on_idle
-  hasParkTarget_[ci] = false;
-  int f;
-  if (chooseParking(ci, &f)) {
-    hasParkTarget_[ci] = true;
-    parkTargets_[ci] = f;
-    park(ci, f);
-  }
-}
-
-// ----------------------------------------------------------------------- reconcile
-bool Twin::reorder(int ci, const int* q, int nq) {   // allocator._reorder
-  TCar& c = cars[ci];
-  bool same = c.nplan == nq;
-  for (int k = 0; same && k < nq; k++) same = stopFloor_[c.plan[k]] == q[k];
-  if (same) return false;
-  int old[MAX_PLAN], nold = c.nplan;
-  for (int k = 0; k < nold; k++) old[k] = c.plan[k];
-  bool used[MAX_PLAN] = {};
-  int fresh[MAX_PLAN];
-  int nn = 0;
-  for (int j = 0; j < nq && nn < MAX_PLAN; j++) {
-    int found = -1;
-    for (int k = 0; k < nold; k++) if (!used[k] && stopFloor_[old[k]] == q[j]) { found = k; break; }
-    if (found < 0) {
-      int s = newStop(q[j]);
-      if (s < 0) break;   // stop table full: keep the part of the queue that fits
-      fresh[nn++] = s;
+    if (c.nplan) {
+      const Car& k = world_.cars[i];
+      free_[i] = {world_.stops[k.st_off + k.nst - 1].floor, plan_end_time(world_, i, params[i]) - now};
     } else {
-      used[found] = true;
-      fresh[nn++] = old[found];
+      free_[i] = {c.hasPark ? c.parkTarget : c.floor, 0.0};
     }
   }
-  int list[TW_MAX_PAX];
-  for (int k = 0; k < nold; k++) {
-    if (used[k]) continue;
-    int n = collect(old[k], true, list);
-    for (int j = 0; j < n; j++) {
-      TPax& p = pax_[list[j]];
-      p.state = P_RIDING; p.board = now; p.car = ci; p.pick = -1; p.boardSeq = ++boardSeq_;
-    }
-    n = collect(old[k], false, list);
-    for (int j = 0; j < n; j++) pax_[list[j]].state = P_DELIVERED;
-  }
-  bool door = c.phase == DOOR_OPENING || c.phase == DWELL || c.phase == DOOR_CLOSING;
-  if (door && nold > 0 && (nn == 0 || fresh[0] != old[0])) {
-    c.curStop = false;
-    setPhase(c, IDLE, now, INF);
-  }
-  for (int k = 0; k < nold; k++) if (!used[k]) freeStop(old[k]);
-  for (int k = 0; k < nn; k++) c.plan[k] = fresh[k];
-  c.nplan = nn;
+}
+
+bool Twin::parkBetter(int ci) {   // with free_ up to date
+  int floor;
+  if (!parking_.choose(ci, free_, traffic_, now, &floor)) return false;
+  park(ci, floor);
+  if (!cars[ci].nplan) free_[ci].floor = floor;
   return true;
 }
 
-void Twin::finishStop(int ci) {   // allocator._finish_stop
-  TCar& c = cars[ci];
-  if (c.phase == DOOR_OPENING && c.nplan) exchange(ci, c.plan[0]);
-  if (c.nplan && stopFloor_[c.plan[0]] == c.floor && !stopHasWork(c.plan[0])) {
-    freeStop(c.plan[0]);
-    removePlan(ci, 0);
-  }
-  c.curStop = false;
-  setPhase(c, IDLE, now, INF);
-  if (settings.parking && !c.nplan) { c.parkCheck = true; c.parkCheckAt = now + settings.idle_delay; }
-  else c.parkCheck = false;
+bool Twin::tryPark(int ci) {   // Simulation.try_park
+  findFree();
+  return parkBetter(ci);
 }
 
-void Twin::sanitize(int ci) {   // allocator._sanitize
-  TCar& c = cars[ci];
-  static bool seen[TW_MAX_PAX];
-  for (int i = 0; i < TW_MAX_PAX; i++) seen[i] = pax_[i].state == P_RIDING && pax_[i].car == ci;
-  int list[TW_MAX_PAX];
-  for (int k = 0; k < c.nplan; k++) {
-    int n = collect(c.plan[k], true, list);
-    for (int j = 0; j < n; j++) seen[list[j]] = true;
-    n = collect(c.plan[k], false, list);
-    for (int j = 0; j < n; j++) {
-      if (seen[list[j]]) seen[list[j]] = false;
-      else pax_[list[j]].drop = -1;
-    }
+void Twin::afterReply() {   // Simulation.repark_others
+  const int busy = repark_;
+  repark_ = -1;
+  if (busy < 0 || !autoPark_ || !settings.parking) return;
+  bool known = false;
+  int left = MAX_REPARK;
+  for (int i = 0; i < ncars && left; i++) {
+    if (i == busy || cars[i].nplan || cars[i].parkCheck) continue;
+    if (!known) findFree();
+    known = true;
+    parkBetter(i);
+    left--;
   }
-  int rest[TW_MAX_PAX], nr = 0;
-  for (int i = 0; i < TW_MAX_PAX; i++) if (seen[i]) rest[nr++] = i;
-  for (int a = 1; a < nr; a++)
-    for (int b = a; b > 0 && pax_[rest[b]].pid < pax_[rest[b - 1]].pid; b--) {
-      int t = rest[b]; rest[b] = rest[b - 1]; rest[b - 1] = t;
-    }
-  for (int j = 0; j < nr; j++) {
-    TPax& p = pax_[rest[j]];
-    if (c.nplan && stopFloor_[c.plan[c.nplan - 1]] == p.dst) {
-      p.drop = c.plan[c.nplan - 1];
-    } else if (c.nplan < MAX_PLAN) {
-      int s = newStop(p.dst);
-      if (s < 0) continue;
-      c.plan[c.nplan++] = s;
-      p.drop = s;
-    }
-  }
-}
-
-bool Twin::reconcile(int ci, int floor, const int* q, int nq) {   // allocator.reconcile
-  TCar& c = cars[ci];
-  bool atStopBefore = c.hasLast && c.lastFloor == floor && !c.lastQ0None && c.lastQ0 == floor;
-  bool changed = reorder(ci, q, nq);
-  bool door = c.phase == DOOR_OPENING || c.phase == DWELL || c.phase == DOOR_CLOSING;
-  if (nq && q[0] != floor && atStopBefore) {                       // departure
-    if (door && c.floor == floor) {
-      finishStop(ci);
-      if (c.nplan) startMotion(ci, stopFloor_[c.plan[0]]);
-      changed = true;
-    } else if (c.phase == MOVING && c.moving && c.prof.x0 == (double)floor && c.prof.v0 == 0.0 &&
-               c.profStart != now) {
-      c.profStart = now;
-      c.phaseStart = now;
-      c.phaseEnd = now + c.prof.duration;
-      changed = true;
-    } else if (c.phase == IDLE && c.nplan) {
-      c.floor = floor;
-      startMotion(ci, stopFloor_[c.plan[0]]);
-      changed = true;
-    }
-  } else if (!nq && atStopBefore) {                                // idle
-    if (door && c.floor == floor) {
-      finishStop(ci);
-      changed = true;
-    }
-    if (c.phase == IDLE && settings.parking && !c.nplan && c.parkCheck &&
-        c.parkCheckAt != now + settings.idle_delay) {
-      c.parkCheckAt = now + settings.idle_delay;
-      changed = true;
-    }
-  } else if (nq && q[0] == floor) {                                // arrival?
-    bool heading = c.phase == MOVING && c.moving && c.prof.target == (double)floor;
-    bool there = c.phase != MOVING && c.floor == floor;
-    if (!heading && !there) {
-      c.moving = false;
-      c.floor = floor;
-      setPhase(c, IDLE, now, INF);
-      openDoors(ci);
-      changed = true;
-    } else if (there && c.phase == IDLE) {
-      openDoors(ci);
-      changed = true;
-    }
-  }
-  if (c.phase == MOVING && c.nplan && c.moving && c.prof.target != (double)stopFloor_[c.plan[0]]) {
-    startMotion(ci, stopFloor_[c.plan[0]]);
-    changed = true;
-  }
-  if (changed) sanitize(ci);
-  return changed;
-}
-
-void Twin::onState(int ci, double t, int floor, const int* queue, int nq) {   // TwinAllocator.on_state
-  advanceTo(t);
-  if (reconcile(ci, floor, queue, nq)) corrections++;
-  TCar& c = cars[ci];
-  c.hasLast = true;
-  c.lastFloor = floor;
-  c.lastQ0None = nq == 0;
-  c.lastQ0 = nq ? queue[0] : 0;
 }
 
 }  // namespace sed

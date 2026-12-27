@@ -16,7 +16,7 @@ from elevator_sim.gui import app as gui_app
 from elevator_sim.gui import connect_presenter
 from elevator_sim.gui.widgets import ScrollFrame
 
-from .board_fakes import FakeBoardServer
+from .board_fakes import FakeBoardServer, OldBoard
 
 CHALLENGE = Path(__file__).resolve().parents[1] / "challenge"
 pytestmark = [pytest.mark.gui, pytest.mark.skipif(not (sys.platform == "darwin" or os.environ.get("DISPLAY")),
@@ -312,3 +312,22 @@ def test_network_picker_open_enterprise_secured_and_manual(window):
     assert joined == [("Home", "secret123"), ("Cafe", ""), ("Hidden Net", "hiddenpass1")]
     picker.set_busy(True)
     assert picker.btn_connect.instate(["disabled"]) and picker.btn_scan.instate(["disabled"])
+
+
+@pytest.mark.parametrize("hello", [OldBoard.hello, "PONG SmartElevatorESP32"], ids=["2.0.0", "no version"])
+def test_old_firmware_must_be_flashed_again_and_python_decides(window, hello):
+    from dataclasses import replace
+    board = OldBoard()
+    board.hello = hello
+    cfg = base_cfg()
+    cfg = cfg.with_overrides(remote=replace(cfg.remote, host="127.0.0.1", port=board.port, timeout_s=1.0))
+    root, app = window(cfg=cfg, transport="tcp")
+    app.running = True
+    assert pump(root, app, lambda: window.shown)
+    title, text = window.shown[0][:2]
+    assert "flash the board again" in text and "ERR" not in text and "connection lost" not in title
+    assert app.allocator_name.get() == gui_app.LOCAL
+    app.running = True
+    assert pump(root, app, lambda: app.sim.now > 0)
+    assert len(window.shown) == 1
+    board.close()
