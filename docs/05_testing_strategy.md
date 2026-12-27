@@ -5,7 +5,7 @@ predictions, twin exactness, C++ ↔ Python equivalence and algorithm quality. T
 **deterministic** (fixed seeds).
 
 Run everything with `make test` (builds the C++ host binary, then runs `pytest`). `make coverage` adds a
-line-coverage report. The suite has 578 tests and takes about three minutes; `make test-fast` leaves out two benchmark-style tests. `make coverage` prints
+line-coverage report. The suite has 579 tests and takes about three minutes; `make test-fast` leaves out two benchmark-style tests. `make coverage` prints
 the line coverage of `src/elevator_sim`.
 
 ## Test pyramid

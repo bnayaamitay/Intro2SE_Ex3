@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from elevator_sim.cli import build_parser
 from elevator_sim.web.server import FILES, STATIC
 
 OWN = ["index.html", "app.css", "app.js", "connect.js", "panels.js", "scene.js", "viewmodel.js"]
@@ -34,6 +35,12 @@ def test_imports_and_element_ids_resolve():
         assert set(re.findall(r'\$\("([\w-]+)"\)', source)) <= ids, name
         for target in re.findall(r'from "\./([^"]+)"', source):
             assert (STATIC / target).is_file()
+
+
+def test_the_no_webgl_message_starts_the_classic_window():
+    """Without ``--classic`` the command would only open this page again."""
+    command = re.search(r'id="nogl".*?<code>python -m elevator_sim ([^<]+)</code>', read("index.html")).group(1)
+    assert build_parser().parse_args(command.split()).classic
 
 
 @pytest.mark.skipif(not JSC.exists(), reason="no JavaScript engine")
