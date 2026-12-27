@@ -90,7 +90,7 @@ HEADER = "request_id,time_s,src,dst\n"
     (HEADER + "R1,1,0,5\nR1,2,0,5\n", 3, "duplicate"),
     (HEADER + "R1,5,0,5\nR2,2,0,5\n", 3, "sorted"),
     (HEADER + "R1,1,0,99\n", 2, "floor outside"),
-    (HEADER + "R1,x,0,5\n", 2, "could not convert"),
+    (HEADER + "R1,x,0,5\n", 2, "time_s must be a number"),
     (HEADER + "R1,1\n", 2, ""),
     (HEADER + "R1,1,0,5\ufffd\n", None, "UTF-8"),
 ])

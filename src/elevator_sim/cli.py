@@ -18,7 +18,7 @@ import sys
 from dataclasses import replace
 
 from .config import DEFAULT_BUILDING, ConfigError, SimulationConfig
-from .contract import ContractConfig, ContractError, Request
+from .contract import ContractConfig, ContractError, Request, validate_request
 from .dispatch import create_allocator
 from .dispatch.remote import ProtocolError
 from .generator import PRESETS, RequestGenerator, with_preset
@@ -103,6 +103,8 @@ def cmd_validate(args) -> int:
           f"{len(b.elevators)} elevators, seed {c.seed}")
     if args.requests:
         reqs = read_requests(args.requests, b.floors)
+        for r in reqs:
+            validate_request(r, b)
         print(f"{args.requests}: OK - {len(reqs)} requests")
     return 0
 

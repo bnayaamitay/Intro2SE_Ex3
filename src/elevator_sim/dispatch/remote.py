@@ -29,6 +29,14 @@ from ..contract import ContractConfig, ContractError, ElevatorState, Request, Re
 from .allocator import MODES, Allocator, CarScore, Decision
 
 MIN_FIRMWARE = (2, 1, 0)        # the first version with allocation algorithm v2
+REPLY_PREFIXES = ("{", "ERR", "OK", "PONG", "STATS", "SCORES")
+# Errors that can answer a Request without naming it (firmware before request_id in errors).
+UNTAGGED_REQUEST_ERRORS = ("ERR no elevator serves", "ERR bad Request", "ERR not configured", "ERR busy",
+                           "ERR line-too-long")
+# The only errors these commands can get (SETTINGS and the config can get any untagged one).
+COMMAND_ERRORS = {"PING": ("ERR busy",), "STATS": ("ERR busy",),
+                  "EXPLAIN": ("ERR busy", "ERR unrecognised message"),
+                  "SCORES": ("ERR busy", "ERR unrecognised message", "ERR no scores", "ERR scores too long")}
 
 
 class ProtocolError(RuntimeError):
@@ -91,7 +99,41 @@ def parse_scores(line: str) -> tuple[CarScore, ...]:
         return ()
 
 
+def _request_id(text: str) -> object:
+    """The ``request_id`` of a JSON object in ``text``; ``None`` if there is none to read."""
+    try:
+        return json.loads(text).get("request_id")
+    except (ValueError, AttributeError):
+        return None
+
+
+def is_reply_to(line: str, reply: str) -> bool:
+    """False if ``reply`` is a protocol line that belongs to another message than ``line`` (a stale one).
+
+    Lines that are no protocol reply at all are accepted, so that the caller reports them.
+    """
+    if not reply.startswith(REPLY_PREFIXES):
+        return True
+    command = "{" if line.startswith("{") else line.split(" ", 1)[0]
+    mine = _request_id(line) if command == "{" else None
+    if reply.startswith("ERR"):
+        _, tag, named = reply.rpartition(" request_id=")
+        if tag:
+            return mine is not None and named == dumps(mine)[1:-1]
+        if mine is not None:
+            return reply.startswith(UNTAGGED_REQUEST_ERRORS)
+        return command not in COMMAND_ERRORS or reply.startswith(COMMAND_ERRORS[command])
+    if command == "{":
+        if mine is None:                        # the SimulationConfig
+            return reply == "OK CONFIG"
+        return reply.startswith("{") and _request_id(reply) in (mine, None)
+    expected = {"PING": "PONG", "SETTINGS": "OK SETTINGS", "EXPLAIN": "OK EXPLAIN"}.get(command, command)
+    return reply.startswith(expected)
+
+
 class Transport(ABC):
+    timeout_s = 3.0         # how long ``ask`` keeps skipping stale lines
+
     @abstractmethod
     def send(self, line: str) -> None:
         """Send one line (no reply expected)."""
@@ -102,6 +144,20 @@ class Transport(ABC):
 
     def request(self, line: str) -> str:
         self.send(line)
+        return self.receive()
+
+    def ask(self, line: str) -> str:
+        """``request`` that skips stale lines and returns the reply to ``line`` itself."""
+        deadline = time.monotonic() + self.timeout_s
+        reply = self.request(line)
+        while not is_reply_to(line, reply):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"no reply to {line[:80]!r} within {self.timeout_s:g} s")
+            reply = self.receive_by(deadline)
+        return reply
+
+    def receive_by(self, deadline: float) -> str:
+        """``receive`` that should not wait beyond ``deadline`` (a ``time.monotonic`` value)."""
         return self.receive()
 
     def close(self) -> None:
@@ -122,6 +178,7 @@ class TcpTransport(Transport):
             raise ConnectionError(f"cannot reach ESP32 at {host}:{port}: {last}")
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.sock.settimeout(timeout)
+        self.timeout_s = timeout
         self._buf = b""
 
     def send(self, line: str) -> None:
@@ -135,6 +192,14 @@ class TcpTransport(Transport):
             self._buf += chunk
         reply, self._buf = self._buf.split(b"\n", 1)
         return reply.decode("utf-8").strip()
+
+    def receive_by(self, deadline: float) -> str:
+        previous = self.sock.gettimeout()
+        self.sock.settimeout(max(0.001, deadline - time.monotonic()))
+        try:
+            return self.receive()
+        finally:
+            self.sock.settimeout(previous)
 
     def close(self) -> None:
         try:
@@ -230,13 +295,13 @@ class RemoteAllocator(Allocator):
         self._fire(self._handshake)
 
     def _handshake(self, transport: Transport) -> None:
-        hello = transport.request("PING")
+        hello = transport.ask("PING")
         if not hello.startswith("PONG"):
             raise ProtocolError(f"unexpected greeting {hello!r}")
         self.device = hello
         fix = "Rebuild the host program with `make native`." if isinstance(transport, SubprocessTransport) else ""
         check_firmware(hello, fix)
-        ok = transport.request(settings_message(self.settings, self.algorithm))
+        ok = transport.ask(settings_message(self.settings, self.algorithm))
         if ok == "ERR unknown settings key":
             raise FirmwareOutdatedError(hello, fix)
         if ok != "OK SETTINGS":
@@ -263,7 +328,7 @@ class RemoteAllocator(Allocator):
         line = dumps(config.to_dict())
 
         def job(transport: Transport) -> None:
-            ok = transport.request(line)
+            ok = transport.ask(line)
             if ok != "OK CONFIG":
                 raise ProtocolError(f"config rejected: {ok!r}")
         self._fire(job)
@@ -283,7 +348,7 @@ class RemoteAllocator(Allocator):
                 if is_state:
                     transport.send(line)
                     continue
-                reply = transport.request(line)
+                reply = transport.ask(line)
                 if reply.startswith("ERR"):
                     raise ProtocolError(f"the board refused the replay: {reply}")
         self._fire(job)
@@ -297,8 +362,19 @@ class RemoteAllocator(Allocator):
         """Tell the board to record scores only while somebody listens; silent if nobody ever did."""
         wanted = self.decision_sink is not None
         if wanted != self._explain_sent:
-            self._explain_ok = transport.request(f"EXPLAIN {int(wanted)}") == "OK EXPLAIN"
+            self._explain_ok = transport.ask(f"EXPLAIN {int(wanted)}") == "OK EXPLAIN"
             self._explain_sent = wanted
+
+    @staticmethod
+    def _scores(transport: Transport, req: Request) -> tuple[CarScore, ...]:
+        """The values behind the answer to ``req``, skipping those of another request."""
+        deadline = time.monotonic() + transport.timeout_s
+        reply = transport.ask("SCORES")
+        while reply.startswith("SCORES ") and _request_id(reply[len("SCORES "):]) not in (req.request_id, "", None):
+            if time.monotonic() >= deadline:
+                return ()
+            reply = transport.receive_by(deadline)
+        return parse_scores(reply)
 
     def begin_request(self, req: Request) -> Future:
         """Start asking the board about ``req``; the matching ``on_request`` returns the answer."""
@@ -307,12 +383,12 @@ class RemoteAllocator(Allocator):
         def job(transport: Transport) -> tuple[Response, Decision | None]:
             self._sync_explain(transport)
             t0 = time.perf_counter()
-            reply = transport.request(line)
+            reply = transport.ask(line)
             self.latencies_ms.append((time.perf_counter() - t0) * 1000)
             response = self._parse_response(req, reply)
             if not self._explain_sent:
                 return response, None
-            cars = parse_scores(transport.request("SCORES")) if self._explain_ok else ()
+            cars = self._scores(transport, req) if self._explain_ok else ()
             source = "host" if isinstance(transport, SubprocessTransport) else "esp32"
             return response, Decision(req.request_id, req.src, req.dst, self.algorithm, source,
                                       response.elevator_id, cars)
@@ -352,7 +428,7 @@ class RemoteAllocator(Allocator):
         self._fire(lambda transport: transport.send(line))
 
     def stats(self) -> dict[str, int]:
-        reply = self._executor.submit(lambda transport: transport.request("STATS")).result()
+        reply = self._executor.submit(lambda transport: transport.ask("STATS")).result()
         if not reply.startswith("STATS"):
             raise ProtocolError(f"unexpected STATS reply {reply!r}")
         return {k: int(v) for k, v in (kv.split("=") for kv in reply.split()[1:])}

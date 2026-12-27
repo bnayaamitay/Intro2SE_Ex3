@@ -13,6 +13,8 @@ MAX_CSV_BYTES = 1_000_000
 _NAME = "file"
 _HINTS = (
     ("header must be", f"The first line must be exactly {','.join(REQUEST_HEADER)}"),
+    ("whole floor number", "Floors are whole numbers such as 0 or 3, without a decimal point."),
+    ("different floors", "Change src or dst of this row."),
     ("duplicate request_id", "Give every request its own request_id."),
     ("floor outside", "Use floors that exist in this building."),
     ("no elevator serves", "Pick two floors that one elevator serves, or start with another building (-b)."),

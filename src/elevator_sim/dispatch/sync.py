@@ -36,6 +36,14 @@ class _Contact:
     probes: int = 0                         # calls given to the silent car, without an answer
 
 
+MAX_STOPS = 320      # stops of all cars together (the size of the board's table)
+
+
+def free_stops(twin: "Simulation") -> int:
+    """Stops the board's table could still take."""
+    return MAX_STOPS - sum(len(car.plan) for car in twin.elevators)
+
+
 class TwinSync:
     """Applies reports to the twin and watches for cars that stop reporting."""
 
@@ -312,7 +320,7 @@ def _sanitize(tw: "Simulation", car: "Elevator") -> None:
         f = tw.passengers[pid].target
         if car.plan and car.plan[-1].floor == f:
             car.plan[-1].dropoffs.append(pid)
-        else:
+        elif free_stops(tw) > 0:
             car.plan.append(Stop(f, [], [pid]))
     for s in car.plan:                      # canonical order (the C++ twin iterates by pid)
         s.pickups.sort()

@@ -42,10 +42,12 @@
 static const size_t LINE_BUF_SIZE = 6144;
 static char lineBuf[LINE_BUF_SIZE];
 static size_t lineLen = 0;
+static bool lineSkip = false;   // dropping the rest of a line that did not fit
 // While a TCP client owns lineBuf, USB serial only accepts short management lines (PING, STATS, WIFI*).
 static const size_t MGMT_BUF_SIZE = 512;
 static char mgmtBuf[MGMT_BUF_SIZE];
 static size_t mgmtLen = 0;
+static bool mgmtSkip = false;
 static char reply[1536];   // fits a SCORES line for 16 cars
 static const uint32_t CLIENT_IDLE_MS = 8000;
 
@@ -147,7 +149,7 @@ static void handleLine(char* line, Print& out, bool mgmtOnly) {
       scanForClient = &out != &Serial;
     }
   } else if (mgmtOnly && strncmp(line, "PING", 4) != 0 && strncmp(line, "STATS", 5) != 0) {
-    out.print("ERR busy\n");   // contract traffic belongs to the TCP client
+    if (!sed::ProtocolHandler::looksLikeState(line)) out.print("ERR busy\n");   // contract traffic belongs to the TCP client
   } else {
     if (handler.handle(line, reply, sizeof reply, micros_now)) {  // ElevatorState has no reply
       out.print(reply);
@@ -159,18 +161,26 @@ static void handleLine(char* line, Print& out, bool mgmtOnly) {
 }
 
 // Accumulate bytes from a stream into `buf`; dispatch on '\n'.
-static void pump(Stream& in, Print& out, char* buf, size_t cap, size_t& len, bool mgmtOnly) {
+static void pump(Stream& in, Print& out, char* buf, size_t cap, size_t& len, bool& skip, bool mgmtOnly) {
   while (in.available()) {
     char c = (char)in.read();
     if (c == '\n') {
       buf[len] = 0;
-      if (len > 0) handleLine(buf, out, mgmtOnly);
+      if (len > 0 && !skip) handleLine(buf, out, mgmtOnly);
       len = 0;
+      skip = false;
+    } else if (skip) {
+      continue;
     } else if (len + 1 < cap) {
       buf[len++] = c;
-    } else {  // overflow: drop the line
+    } else {  // overflow: drop the whole line, answering at most once
+      buf[len] = 0;
+      if (handler.tooLong(buf, reply, sizeof reply)) {
+        out.print(reply);
+        out.print('\n');
+      }
       len = 0;
-      out.print("ERR line-too-long\n");
+      skip = true;
     }
   }
 }
@@ -188,6 +198,7 @@ static void acceptClient() {
   client = incoming;
   client.setNoDelay(true);
   lineLen = 0;
+  lineSkip = false;
   lastClientRx = millis();
   Serial.printf("[tcp] client %s connected\n", client.remoteIP().toString().c_str());
 }
@@ -212,13 +223,17 @@ void loop() {
   acceptClient();
   static bool lastUseClient = false;   // which source owns lineBuf
   bool useClient = client && client.connected();
-  if (useClient != lastUseClient) { lineLen = 0; mgmtLen = 0; lastUseClient = useClient; }  // source switched
+  if (useClient != lastUseClient) {
+    lineLen = mgmtLen = 0;
+    lineSkip = mgmtSkip = false;
+    lastUseClient = useClient;
+  }  // source switched
   if (useClient) {
     if (client.available()) lastClientRx = millis();
-    pump(client, client, lineBuf, LINE_BUF_SIZE, lineLen, false);
-    pump(Serial, Serial, mgmtBuf, MGMT_BUF_SIZE, mgmtLen, true);
+    pump(client, client, lineBuf, LINE_BUF_SIZE, lineLen, lineSkip, false);
+    pump(Serial, Serial, mgmtBuf, MGMT_BUF_SIZE, mgmtLen, mgmtSkip, true);
   } else {
-    pump(Serial, Serial, lineBuf, LINE_BUF_SIZE, lineLen, false);
+    pump(Serial, Serial, lineBuf, LINE_BUF_SIZE, lineLen, lineSkip, false);
   }
 
   static uint32_t lastReport = 0;

@@ -38,7 +38,7 @@ def test_requests_csv_round_trip(tmp_path, cfg):
     ("request_id,time_s,src,dst\nR1,5.0,0,3\nR2,1.0,0,4\n", "sorted"),
     ("request_id,time_s,src,dst\nR1,1.0,0,3\nR1,2.0,0,4\n", "duplicate"),
     ("request_id,time_s,src,dst\nR1,1.0,0,99\n", "outside"),
-    ("request_id,time_s,src,dst\nR1,1.0,4,4\n", "src == dst"),
+    ("request_id,time_s,src,dst\nR1,1.0,4,4\n", "src and dst are both floor 4"),
     ("request_id,time_s,src,dst\nR1,abc,0,4\n", None),
 ])
 def test_requests_csv_violations(tmp_path, cfg, body, msg):

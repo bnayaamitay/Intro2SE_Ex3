@@ -67,8 +67,8 @@ def parse_requests(f: TextIO, name: str, floors: Sequence[int] | None = None) ->
         raise ContractError(f"{name}: header must be exactly {','.join(REQUEST_HEADER)}")
     for line, row in enumerate(reader, start=2):
         try:
-            r = Request(float(row["time_s"]), row["request_id"].strip(), int(row["src"]), int(row["dst"]))
-        except (TypeError, ValueError) as exc:
+            r = _request_of(row)
+        except ValueError as exc:
             raise ContractError(f"{name}:{line}: {exc}") from exc
         if r.request_id in seen:
             raise ContractError(f"{name}:{line}: duplicate request_id {r.request_id}")
@@ -79,6 +79,25 @@ def parse_requests(f: TextIO, name: str, floors: Sequence[int] | None = None) ->
             raise ContractError(f"{name}:{line}: rows must be sorted by time_s, then request_id")
         out.append(r)
     return out
+
+
+def _number(row: dict, column: str, kind: type, wanted: str):
+    text = (row[column] or "").strip()
+    try:
+        return kind(text)
+    except ValueError:
+        raise ContractError(f"{column} must be {wanted}, not {text!r}") from None
+
+
+def _request_of(row: dict) -> Request:
+    """One CSV row as a ``Request``; errors name the column and what it needs."""
+    time_s = _number(row, "time_s", float, "a number of seconds")
+    src = _number(row, "src", int, "a whole floor number")
+    dst = _number(row, "dst", int, "a whole floor number")
+    request_id = (row["request_id"] or "").strip()
+    if src == dst:
+        raise ContractError(f"{request_id}: src and dst are both floor {src}; they must be different floors")
+    return Request(time_s, request_id, src, dst)
 
 
 def output_rows(events: Sequence[OutputEvent]) -> list[OutputEvent]:

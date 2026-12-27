@@ -55,6 +55,54 @@ int safeCapacityOf(int persons, double max_weight, double mean) {
 
 }  // namespace
 
+namespace {
+
+uint64_t hashOf(const char* s, int len) {   // FNV-1a
+  uint64_t h = 1469598103934665603ULL;
+  for (int i = 0; i < len; i++) h = (h ^ (uint8_t)s[i]) * 1099511628211ULL;
+  return h;
+}
+
+}  // namespace
+
+bool ProtocolHandler::looksLikeState(const char* line) {
+  return (strstr(line, "\"elevator_id\"") || strstr(line, "\"queue\"")) && !strstr(line, "\"request_id\"") &&
+         !strstr(line, "\"building\"");
+}
+
+bool ProtocolHandler::isState(int root) const {
+  return (json_.get(root, "elevator_id") >= 0 || json_.get(root, "queue") >= 0) &&
+         json_.get(root, "request_id") < 0;
+}
+
+void ProtocolHandler::refuse(int root, const char* reason, char* out, size_t n) const {
+  int rid = json_.get(root, "request_id");
+  if (rid >= 0 && json_.node(rid).type == JNode::STR && json_.node(rid).len > 0)
+    snprintf(out, n, "ERR %s request_id=%.*s", reason, json_.node(rid).len, json_.node(rid).str);
+  else
+    snprintf(out, n, "ERR %s", reason);
+}
+
+bool ProtocolHandler::tooLong(const char* head, char* out, size_t n) {
+  errors_++;
+  if (looksLikeState(head)) return false;
+  snprintf(out, n, "ERR line-too-long");
+  return true;
+}
+
+int ProtocolHandler::recall(uint64_t key) const {
+  for (int i = 0; i < nseen_; i++)
+    if (seen_key_[i] == key) return seen_car_[i];
+  return -1;
+}
+
+void ProtocolHandler::remember(uint64_t key, int car) {
+  seen_key_[seen_next_] = key;
+  seen_car_[seen_next_] = (uint8_t)car;
+  seen_next_ = (seen_next_ + 1) % MAX_REMEMBERED;
+  if (nseen_ < MAX_REMEMBERED) nseen_++;
+}
+
 int ProtocolHandler::carIndex(const JNode& id) const {
   if (id.type != JNode::STR) return -1;
   for (int i = 0; i < twin_.ncars; i++)
@@ -150,6 +198,7 @@ bool ProtocolHandler::configure(int root, const char** err) {
   }
   Twin& t = twin_;
   t.reset();
+  nseen_ = seen_next_ = 0;
   t.configured = false;
   t.settings = pending_;
   int fn = json_.get(b, "floors");
@@ -270,8 +319,14 @@ bool ProtocolHandler::handle(const char* line, char* out, size_t n, uint32_t (*m
   int root = json_.parse(line);
   if (root < 0 || json_.node(root).type != JNode::OBJ) {
     errors_++;
+    if (looksLikeState(line)) return false;
     snprintf(out, n, "ERR %s", root < 0 ? json_.error() : "expected a JSON object");
     return true;
+  }
+  if (isState(root)) {                      // never answered
+    if (twin_.configured) elevatorState(root);
+    else errors_++;
+    return false;
   }
   if (json_.get(root, "building") >= 0) {   // SimulationConfig
     have_scores_ = false;
@@ -286,16 +341,12 @@ bool ProtocolHandler::handle(const char* line, char* out, size_t n, uint32_t (*m
   }
   if (!twin_.configured) {
     errors_++;
-    snprintf(out, n, "ERR not configured");
-    return json_.get(root, "queue") < 0;
+    refuse(root, "not configured", out, n);
+    return true;
   }
   if (json_.get(root, "dst") >= 0) return request(root, out, n, micros_now);
-  if (json_.get(root, "queue") >= 0) {       // no reply
-    elevatorState(root);
-    return false;
-  }
   errors_++;
-  snprintf(out, n, "ERR unrecognised message");
+  refuse(root, "unrecognised message", out, n);
   return true;
 }
 
@@ -308,20 +359,29 @@ bool ProtocolHandler::request(int root, char* out, size_t n, uint32_t (*micros_n
       !num(json_, root, "time_s", &t, 0, false) || !integer(json_, root, "src", &src) ||
       !integer(json_, root, "dst", &dst) || src == dst) {
     errors_++;
-    snprintf(out, n, "ERR bad Request");
+    refuse(root, "bad Request", out, n);
     return true;
   }
   have_scores_ = false;
   CarScore* trace = explain_ ? trace_ : nullptr;
+  const JNode& id = json_.node(rid);
+  const uint64_t key = hashOf(id.str, id.len);
   uint32_t t0 = micros_now();
-  int car = twin_.onRequest(t, src, dst, trace);
+  int car = recall(key);
+  if (car >= 0) {                       // asked again: same answer, no new passenger
+    for (int i = 0; trace && i < twin_.ncars; i++) trace[i] = CarScore();
+  } else {
+    car = twin_.onRequest(t, src, dst, trace);
+    if (car >= 0) remember(key, car);
+  }
   uint32_t us = micros_now() - t0;
   if (car < 0) {
     errors_++;
-    snprintf(out, n, "ERR no elevator serves %d->%d", src, dst);
+    char reason[64];
+    snprintf(reason, sizeof reason, "no elevator serves %d->%d", src, dst);
+    refuse(root, reason, out, n);
     return true;
   }
-  const JNode& id = json_.node(rid);
   if (trace) {
     int len = id.len < (int)sizeof scored_id_ ? id.len : 0;
     memcpy(scored_id_, id.str, (size_t)len);

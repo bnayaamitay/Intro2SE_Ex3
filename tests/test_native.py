@@ -84,9 +84,9 @@ def test_request_errors_after_config(dev):
     assert _config_reply(dev, building(elevators=[elevator("A", [0, 1, 2])], floors={"min": 0, "max": 5})) \
         == "OK CONFIG"
     assert dev.request(dumps({"request_id": "R1", "time_s": 0, "src": 0, "dst": 4})).startswith("ERR no elevator")
-    assert dev.request(dumps({"request_id": "R1", "time_s": 0, "src": 2, "dst": 2})) == "ERR bad Request"
+    assert dev.request(dumps({"request_id": "R1", "time_s": 0, "src": 2, "dst": 2})) == "ERR bad Request request_id=R1"
     assert dev.request(dumps({"request_id": "R1", "time_s": 0, "src": 0, "dst": 2, "vip": True})) == \
-        "ERR bad Request"
+        "ERR bad Request request_id=R1"
     dev.send(dumps({"elevator_id": "NOPE", "time_s": 0, "floor": 0, "queue": []}))
     assert "errors=4" in dev.request("STATS")
 

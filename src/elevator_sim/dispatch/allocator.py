@@ -34,7 +34,7 @@ from .planner import (
     best_insertion,
     to_internal,
 )
-from .sync import TwinSync
+from .sync import TwinSync, free_stops
 
 if TYPE_CHECKING:
     from ..simulator import Simulation
@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 MODES = {"mci": MODE_MARGINAL, "greedy": MODE_SELFISH, "nearest": MODE_WAIT_ONLY,
          "round_robin": MODE_MARGINAL}
 MAX_LIVE = 128      # passengers the twin follows at once (the size of the board's table)
+MAX_REMEMBERED = 256   # answered request_ids kept (the size of the board's ring)
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,7 @@ class TwinAllocator(Allocator):
         self.mode = MODES[algorithm]
         self.twin: "Simulation | None" = None
         self._rr = 0
+        self._answered: dict[str, int] = {}     # request_id -> car, oldest first
         self.corrections = 0
 
     def configure(self, config: ContractConfig) -> None:
@@ -126,8 +128,12 @@ class TwinAllocator(Allocator):
         self.sync = TwinSync(self.twin)
         self.params = PlannerParams.all_from_config(cfg)
         self._rr = 0
+        self._answered.clear()
 
     def on_request(self, req: Request) -> Response:
+        answered = self._answered.get(req.request_id)
+        if answered is not None:            # asked again: same answer, no new passenger
+            return self._respond(req, answered, [])
         tw = self.twin
         tw.advance_to(req.time_s)
         cars = self._candidates(req)
@@ -136,7 +142,7 @@ class TwinAllocator(Allocator):
             only = cars[self._rr % len(cars)]
             self._rr += 1
         trace: list = []
-        if tw.live_passengers() >= MAX_LIVE:
+        if tw.live_passengers() >= MAX_LIVE or free_stops(tw) < 2:
             car = self._first_to_finish(cars) if only is None else only
             tw.traffic.record(req.time_s, req.src, req.dst)
         else:
@@ -148,6 +154,12 @@ class TwinAllocator(Allocator):
             tw.admit(p, car)
             tw.repark_others(car)
         self.sync.chosen(car)
+        self._answered[req.request_id] = car
+        if len(self._answered) > MAX_REMEMBERED:
+            del self._answered[next(iter(self._answered))]
+        return self._respond(req, car, trace)
+
+    def _respond(self, req: Request, car: int, trace: list) -> Response:
         winner = self.cfg.elevators[car].id
         if self.decision_sink is not None:
             self._report(req, winner, trace)
@@ -176,7 +188,10 @@ class TwinAllocator(Allocator):
         self.decision_sink(Decision(req.request_id, req.src, req.dst, self.algorithm, "python", winner, tuple(cars)))
 
     def on_state(self, state: ElevatorState) -> None:
-        if self.sync.report(self.cfg.building.elevator_index(state.elevator_id), state):
+        car = self.cfg.building.elevator_index(state.elevator_id)
+        if len(state.queue) > free_stops(self.twin) + len(self.twin.elevators[car].plan):
+            return                          # does not fit in the board's stop table: ignored there, too
+        if self.sync.report(car, state):
             self.corrections += 1
 
 
