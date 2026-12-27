@@ -147,8 +147,9 @@ heavy traffic. Separate timers show where it goes (same seeds, one process, so t
 | Rest of the simulation | 0.09 → 0.07 | 0.09 → 0.07 | 0.09 → 0.07 |
 | **Whole run** | 0.23 → 1.01 | 0.27 → 0.69 | 0.29 → 0.37 |
 
-So the new parking rule is what costs time. It compares every floor with every other floor, runs again after each call, and
-runs twice in a simulation: once in the building and once in the twin. The more cars are idle, the more work it is.
+So the new parking rule is what costs time. It compares every floor with every other floor, and it does so for every free car after
+every call (version 1 decided once, after a car was idle for 3 s). In a simulation this happens twice: in the building and in the twin.
+The more cars are idle, the more work it is.
 
 **2. The C++ core on the PC (host build).** `STATS` after one hour of each scenario (seed 0) and after the challenge list:
 
